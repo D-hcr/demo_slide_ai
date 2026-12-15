@@ -1,4 +1,42 @@
-export function extractSlidesFromContent(content: any): any[] {
+export type ExportSlide = {
+  id?: string
+  title?: string
+  bullets?: string[]
+  imagePrompt?: string
+  imageUrl?: string
+  imageData?: string
+  layout?: string
+  [key: string]: unknown
+}
+
+type JsonRecord = Record<string, unknown>
+
+function asRecord(value: unknown): JsonRecord | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as JsonRecord
+    : null
+}
+
+function normalizeSlides(value: unknown): ExportSlide[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    const slide = asRecord(entry)
+    if (!slide) return []
+    return [{
+      ...slide,
+      title: typeof slide.title === "string" ? slide.title : undefined,
+      bullets: Array.isArray(slide.bullets)
+        ? slide.bullets.map((bullet) => String(bullet ?? ""))
+        : undefined,
+      imagePrompt: typeof slide.imagePrompt === "string" ? slide.imagePrompt : undefined,
+      imageUrl: typeof slide.imageUrl === "string" ? slide.imageUrl : undefined,
+      imageData: typeof slide.imageData === "string" ? slide.imageData : undefined,
+      layout: typeof slide.layout === "string" ? slide.layout : undefined,
+    }]
+  })
+}
+
+export function extractSlidesFromContent(content: unknown): ExportSlide[] {
   if (!content) return []
 
   if (typeof content === "string") {
@@ -9,31 +47,34 @@ export function extractSlidesFromContent(content: any): any[] {
     }
   }
 
-  if (Array.isArray(content)) {
-    return [...content] // 🔒 order garanti
+  const directSlides = normalizeSlides(content)
+  if (directSlides.length || Array.isArray(content)) return directSlides
+
+  const root = asRecord(content)
+  if (!root) return []
+
+  for (const candidate of [root.slides, root.content]) {
+    if (Array.isArray(candidate)) return normalizeSlides(candidate)
   }
 
-  if (typeof content === "object") {
-    if (Array.isArray(content.slides)) return [...content.slides]
-    if (Array.isArray(content.content)) return [...content.content]
+  const artifact = asRecord(root.artifact)
+  const state = asRecord(artifact?.state)
+  const stateDeck = asRecord(state?.deck)
+  if (Array.isArray(stateDeck?.slides)) return normalizeSlides(stateDeck.slides)
 
-    const deckSlides = content?.artifact?.state?.deck?.slides
-    if (Array.isArray(deckSlides)) return [...deckSlides]
-
-    const altDeck = content?.artifact?.deck?.slides
-    if (Array.isArray(altDeck)) return [...altDeck]
-  }
-
-  return []
+  const artifactDeck = asRecord(artifact?.deck)
+  return normalizeSlides(artifactDeck?.slides)
 }
 
-export function getExportDebugInfo(content: any) {
+export function getExportDebugInfo(content: unknown) {
+  const root = asRecord(content)
+  const artifact = asRecord(root?.artifact)
+  const state = asRecord(artifact?.state)
+  const deck = asRecord(state?.deck)
   return {
     type: typeof content,
-    keys: content && typeof content === "object" ? Object.keys(content) : null,
-    hasArtifact: !!content?.artifact,
-    slidesLen: Array.isArray(content?.artifact?.state?.deck?.slides)
-      ? content.artifact.state.deck.slides.length
-      : null,
+    keys: root ? Object.keys(root) : null,
+    hasArtifact: artifact !== null,
+    slidesLen: Array.isArray(deck?.slides) ? deck.slides.length : null,
   }
 }

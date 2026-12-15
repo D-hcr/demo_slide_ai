@@ -1,187 +1,134 @@
-# 🚀 Slide AI — AI-Powered Presentation Generator
+# Slide AI
 
-Generate, edit, and export professional slide decks using AI — fully deployed on **Cloudflare Edge**.
+Slide AI is a Next.js presentation builder that generates, edits, and exports slide decks as PDF or PPTX. The application targets Cloudflare Workers through OpenNext and uses a separate, private Browser Rendering Worker for PDF generation.
 
-**Live Demo**  
-👉 https://slide-ai.slide-ai-h.workers.dev
+## Stack
 
----
+- Next.js 16, React 19, and Auth.js
+- PostgreSQL/Neon with Drizzle ORM
+- OpenNext for Cloudflare Workers
+- Cloudflare Browser Rendering for PDF export
+- Vitest for security and export regression tests
 
-## Overview
+## Security model
 
-Slide AI is an AI-powered presentation builder developed with **Next.js App Router**, modern LLM APIs, and deployed entirely on **Cloudflare Workers**.
+- Document API routes authenticate the user and scope document reads/writes to the owner.
+- Production PDF rendering uses the `PDF_RENDERER` Cloudflare Service Binding. The renderer has both `workers_dev` and preview URLs disabled and requires a shared internal token.
+- The PDF renderer rejects oversized input, disables JavaScript, blocks external browser requests, applies bounded timeouts, and always closes browser resources.
+- Export images are fetched only from exact HTTPS allowlisted hosts. Private, loopback, link-local, metadata, credential-bearing, redirected, oversized, non-image, and invalid-signature responses are rejected.
+- Database TLS certificate validation is enabled by default. Insecure database access is permitted only outside production, only for loopback hosts, and only with an explicit opt-in.
+- Secrets belong in local ignored files or Cloudflare secrets, never in committed configuration.
 
-The application allows users to:
+## Prerequisites
 
-- Generate complete slide decks from natural language
-- Edit content interactively
-- Regenerate text or images using AI
-- Export presentations as **PDF** or **PPTX**
+- A current Node.js LTS release and npm
+- A PostgreSQL database
+- A Cloudflare account with Workers and Browser Rendering available for Cloudflare deployment
+- Google OAuth and Groq credentials for the corresponding application features
 
-This project was built as a technical case focusing on:
+## Local development
 
-- Production-ready architecture  
-- Edge-first deployment  
-- Scalable AI integration  
-- Secure authentication  
-
----
-
-## Features
-
-### AI Slide Generation
-
-- Generate full slide decks from user prompts  
-- Structured slide format (title, bullets, image prompt, layout)  
-- Controlled prompt design for consistent output  
-
-### AI Image Generation
-
-- Generate images per slide  
-- Regenerate individual visuals  
-- CDN-safe loading with retry handling  
-
-### Interactive Slide Editor
-
-**Left Panel**
-
-- Slide navigation  
-- Reordering & selection  
-
-**Right Panel**
-
-- Editable title and bullet points  
-- Editable image prompt  
-- Layout selection  
-- Autosave on change  
-
-### Export
-
-- PDF export (Puppeteer via Cloudflare Worker)  
-- PPTX export  
-- Theme-aware rendering  
-- Edge-compatible processing pipeline  
-
-### Authentication
-
-- Google OAuth (Auth.js / NextAuth)  
-- Secure session management  
-- User-based document isolation  
-
----
-
-## Architecture
-
-### Frontend & Backend
-- Next.js 16 (App Router)
-- Server Components + Client Components separation
-- Route Handlers for API logic
-- Edge-compatible execution via **OpenNext**
-
-### AI Layer
-
-- Direct LLM integration (**no Vercel AI SDK**)
-- Modular AI service structure
-- Async handling with loading/error states
-- Regenerate workflows
-
-### Database
-
-- PostgreSQL (Neon)
-- Drizzle ORM
-- Edge + Node runtime compatibility
-
----
-
-## Cloudflare Deployment
-
-Fully deployed on the **Cloudflare Free Plan**.
-
-### Stack
-
-- OpenNext → Next.js on Workers  
-- Cloudflare Workers (Edge runtime)  
-- Wrangler for deployment  
-- Separate PDF rendering Worker  
-- Service Binding between Workers  
-
-## Security
-
-- Google OAuth via Auth.js  
-- User-level authorization checks  
-- Environment variables stored as Cloudflare Secrets  
-- No sensitive credentials in source code  
-- Edge-safe session handling  
-
-
-## Local Development
-
-Install dependencies and start the dev server:
+Install both dependency trees:
 
 ```bash
-npm install
+npm ci
+npm --prefix workers/pdf-renderer ci
+```
+
+Create local configuration from the committed templates:
+
+```bash
+cp .env.example .env.local
+cp .dev.vars.example .dev.vars
+cp workers/pdf-renderer/.dev.vars.example workers/pdf-renderer/.dev.vars
+```
+
+Use the same random value of at least 24 characters for `PDF_RENDER_TOKEN` in the app and renderer files. Then start the renderer and app in separate terminals:
+
+```bash
+npm --prefix workers/pdf-renderer run dev
 npm run dev
-````
-
-The app will run on **[http://localhost:3000](http://localhost:3000)**
-
----
-
-## Required Environment Variables
-
-```
-DATABASE_URL=
-DIRECT_DATABASE_URL=
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
-AUTH_SECRET=
-PDF_WORKER_URL=
 ```
 
-> Do not commit `.env` files to the repository.
+The app runs at `http://localhost:3000`; its local-only `PDF_WORKER_LOCAL_URL` defaults to the loopback renderer at `http://127.0.0.1:8788`. Production does not accept this URL fallback.
 
----
+## Configuration
 
-## Deployment
+Copy `.env.example` and fill in:
 
-Build and deploy to Cloudflare:
+- `APP_ORIGIN`: canonical application origin; HTTPS is required in production.
+- `AUTH_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`: Auth.js credentials.
+- `DATABASE_URL`: a PostgreSQL URL. Use verified TLS, for example `sslmode=verify-full`.
+- `GROQ_API_KEY`: AI provider key.
+- `IMAGE_FETCH_ALLOWED_HOSTS`: comma-separated exact image hostnames. The default is `image.pollinations.ai`.
+- `PDF_RENDER_TOKEN`: shared app-to-renderer secret.
+- `PDF_WORKER_LOCAL_URL`: optional, non-production, loopback-only renderer URL.
+
+`DATABASE_TLS_ALLOW_INSECURE_LOCAL=true` is an escape hatch only for non-production databases on loopback. It is rejected in production and for remote hosts.
+
+## Validation
+
+Run the local quality gates:
 
 ```bash
-npm run cf:build
-npx wrangler deploy
+npm run typecheck:all
+npm test
+npm --prefix workers/pdf-renderer test
+npm run lint
+npm audit --omit=dev
+npm --prefix workers/pdf-renderer audit --omit=dev
 ```
 
-Service binding configuration:
+Build the OpenNext application and perform a Cloudflare packaging dry run without deploying:
 
+```bash
+npm run cf:dry-run
+npm --prefix workers/pdf-renderer run build:dry-run
 ```
+
+## Cloudflare deployment
+
+The root `wrangler.toml` packages `.open-next/worker.js`, serves `.open-next/assets`, and binds the app to the private PDF renderer:
+
+```toml
 [[services]]
 binding = "PDF_RENDERER"
 service = "slide-ai-pdf-renderer"
 ```
 
----
+The renderer's `wrangler.toml` deliberately sets `workers_dev = false` and `preview_urls = false`. Do not add a public route for it.
 
-## Usage Flow
+Before deployment, set the same secret on both Workers without storing it in source control:
 
-1. Sign in with Google
-2. Enter a presentation topic
-3. Generate slides
-4. Edit or regenerate content
-5. Export to PDF or PPTX
+```bash
+npx wrangler secret put PDF_RENDER_TOKEN
+npx wrangler secret put PDF_RENDER_TOKEN --config workers/pdf-renderer/wrangler.toml
+```
 
+Build and deploy the renderer first, then the application:
 
-## Future Improvements
+```bash
+npx wrangler deploy --config workers/pdf-renderer/wrangler.toml
+npm run cf:build
+npx wrangler deploy
+```
 
-* Streaming slide generation
-* Real-time collaboration
-* Slide template library
-* Usage analytics
-* Rate limiting per user
+Set the remaining application secrets with `wrangler secret put` or the Cloudflare dashboard. Confirm the service names in both Wrangler files match the actual deployed Worker names before deploying.
 
----
+## Export behavior
 
-## Author
+- PDF: the authenticated route builds sanitized slide HTML, converts allowed images to validated data URIs, and calls the private renderer through the service binding.
+- PPTX: the authenticated route embeds only validated image data and produces a 16:9 presentation.
+- Image failures degrade to an empty image value; untrusted remote URLs are never passed through to the renderer or generated document.
 
-**Hacer Duz**
+## Repository layout
 
-Built as part of a technical case focusing on scalable AI application architecture, edge deployment, and production-ready system design.
+- `app/api`: authenticated Next.js route handlers
+- `lib/export`: PDF/PPTX templates, image validation, and renderer client
+- `server/config`: validated server configuration
+- `workers/pdf-renderer`: private Browser Rendering Worker
+- `tests/security`: security and export regression suite
+
+## License
+
+This repository is a technical demonstration project.

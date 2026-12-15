@@ -1,0 +1,2 @@
+NEXTJS_ENV=development
+PDF_RENDER_TOKEN=replace-with-a-local-random-secret-at-least-24-characters

@@ -7,6 +7,7 @@ import { extractSlidesFromContent, getExportDebugInfo } from "@/lib/export/slide
 import { buildSlidesHtml } from "@/lib/export/pdfTemplate"
 import { toDataUri } from "@/lib/export/imageData"
 import { renderPdfViaWorker } from "@/lib/export/pdfClient"
+import { resolvePdfRendererTarget } from "@/lib/export/pdfRuntime"
 
 export const maxDuration = 120
 export const dynamic = "force-dynamic"
@@ -18,20 +19,27 @@ function safeFilename(name: string) {
   return cleaned.slice(0, 120) || "sunum"
 }
 
-function safeJson(raw: any) {
+type JsonRecord = Record<string, unknown>
+
+function asRecord(value: unknown): JsonRecord | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as JsonRecord
+    : null
+}
+
+function safeJson(raw: unknown): JsonRecord | null {
   if (!raw) return null
   if (typeof raw === "string") {
     try {
-      return JSON.parse(raw)
+      return asRecord(JSON.parse(raw))
     } catch {
       return null
     }
   }
-  if (typeof raw === "object") return raw
-  return null
+  return asRecord(raw)
 }
 
-export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
   const session = await auth()
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
@@ -54,34 +62,36 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const doc = rows[0]
   if (!doc) return NextResponse.json({ error: "Not found" }, { status: 404 })
 
-  const rawAny = doc.content as any
-  const slides = extractSlidesFromContent(rawAny)
+  const rawContent = doc.content
+  const slides = extractSlidesFromContent(rawContent)
 
   if (!slides.length) {
     const isDev = process.env.NODE_ENV !== "production"
     return NextResponse.json(
-      isDev ? { error: "No slides to export", debug: getExportDebugInfo(rawAny) } : { error: "No slides to export" },
+      isDev ? { error: "No slides to export", debug: getExportDebugInfo(rawContent) } : { error: "No slides to export" },
       { status: 400 }
     )
   }
 
   // meta update (scoped)
-  const rawObj = safeJson(rawAny) ?? rawAny
-  if (rawObj && typeof rawObj === "object") {
+  const rawObj = safeJson(rawContent)
+  if (rawObj) {
+    const artifact = asRecord(rawObj.artifact) ?? {}
+    const meta = asRecord(artifact.meta) ?? {}
     await db
       .update(schema.documents)
       .set({
         content: {
-          ...(rawObj ?? {}),
+          ...rawObj,
           artifact: {
-            ...((rawObj as any)?.artifact ?? {}),
+            ...artifact,
             meta: {
-              ...((rawObj as any)?.artifact?.meta ?? {}),
+              ...meta,
               lastAction: "export",
               lastExport: "pdf",
             },
           },
-        } as any,
+        },
         updatedAt: new Date(),
       })
       .where(and(eq(schema.documents.id, doc.id), eq(schema.documents.userId, session.user.id)))
@@ -89,27 +99,29 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
 
   // images to data-uri (PDF dış istek azalır)
   const slidesWithImages = await Promise.all(
-    slides.map(async (s: any) => {
+    slides.map(async (s) => {
       const url = typeof s.imageUrl === "string" ? s.imageUrl : ""
       if (!url) return s
-      const data = await toDataUri(req, url, 25_000)
-      return { ...s, imageUrl: data || url }
+      const data = await toDataUri(url, { timeoutMs: 25_000 })
+      return { ...s, imageUrl: data }
     })
   )
 
   const theme = getThemeByName(doc.themeName ?? "Default")
   const html = buildSlidesHtml(slidesWithImages, theme)
 
-  const workerUrl = process.env.PDF_WORKER_URL
-  if (!workerUrl) {
-    return NextResponse.json({ error: "PDF_WORKER_URL is not set" }, { status: 500 })
+  let pdfBuffer: Uint8Array
+  try {
+    const target = await resolvePdfRendererTarget()
+    pdfBuffer = await renderPdfViaWorker({ target, html })
+  } catch {
+    return NextResponse.json({ error: "PDF export is temporarily unavailable" }, { status: 503 })
   }
-
-  const pdfBuffer = await renderPdfViaWorker({ workerUrl, html })
 
   const filename = encodeURIComponent(safeFilename(doc.title) + ".pdf")
 
-  return new NextResponse(pdfBuffer, {
+  const pdfBody = new Uint8Array(pdfBuffer).buffer
+  return new NextResponse(pdfBody, {
     headers: {
       "Content-Type": "application/pdf",
       "Content-Disposition": `attachment; filename*=UTF-8''${filename}`,
