@@ -4,7 +4,11 @@ import { auth } from "@/lib/auth"
 import { db, schema } from "@/db"
 import { and, eq } from "drizzle-orm"
 import { getThemeByName } from "@/lib/slideThemes"
-import { extractSlidesFromContent, getExportDebugInfo } from "@/lib/export/slidesExtract"
+import {
+  extractSlidesFromContent,
+  getExportDebugInfo,
+  type ExportSlide,
+} from "@/lib/export/slidesExtract"
 import { buildPptxBuffer } from "@/lib/export/pptxTemplate"
 import { toDataUri } from "@/lib/export/imageData"
 
@@ -16,16 +20,23 @@ function safeFilename(name: string) {
   return cleaned.slice(0, 120) || "sunum"
 }
 
-function safeJson(raw: any) {
-  if (!raw) return null
-  if (typeof raw === "string") {
-    try { return JSON.parse(raw) } catch { return null }
-  }
-  if (typeof raw === "object") return raw
-  return null
+type JsonRecord = Record<string, unknown>
+
+function asRecord(value: unknown): JsonRecord | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as JsonRecord
+    : null
 }
 
-function normalizeLayoutForExport(s: any) {
+function safeJson(raw: unknown): JsonRecord | null {
+  if (!raw) return null
+  if (typeof raw === "string") {
+    try { return asRecord(JSON.parse(raw)) } catch { return null }
+  }
+  return asRecord(raw)
+}
+
+function normalizeLayoutForExport(s: ExportSlide) {
   const layout = (s?.layout as string) || "text-left"
   const hasImage = !!(s?.imageUrl || s?.imageData || (typeof s?.imagePrompt === "string" && s.imagePrompt.trim()))
   if (layout === "full-image" && !hasImage) return "text-left"
@@ -33,7 +44,7 @@ function normalizeLayoutForExport(s: any) {
   return "text-left"
 }
 
-export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
   const session = await auth()
   if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
@@ -54,33 +65,35 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const doc = rows[0]
   if (!doc) return NextResponse.json({ error: "Not found" }, { status: 404 })
 
-  const rawAny = doc.content as any
-  const slides = extractSlidesFromContent(rawAny)
+  const rawContent = doc.content
+  const slides = extractSlidesFromContent(rawContent)
 
   if (!slides.length) {
     const isDev = process.env.NODE_ENV !== "production"
     return NextResponse.json(
-      isDev ? { error: "No slides to export", debug: getExportDebugInfo(rawAny) } : { error: "No slides to export" },
+      isDev ? { error: "No slides to export", debug: getExportDebugInfo(rawContent) } : { error: "No slides to export" },
       { status: 400 }
     )
   }
 
   // meta update
-  const rawObj = safeJson(rawAny) ?? rawAny
-  if (rawObj && typeof rawObj === "object") {
+  const rawObj = safeJson(rawContent)
+  if (rawObj) {
+    const artifact = asRecord(rawObj.artifact) ?? {}
+    const meta = asRecord(artifact.meta) ?? {}
     await db
       .update(schema.documents)
       .set({
         content: {
-          ...(rawObj ?? {}),
+          ...rawObj,
           artifact: {
-            ...((rawObj as any)?.artifact ?? {}),
+            ...artifact,
             meta: {
-              ...((rawObj as any)?.artifact?.meta ?? {}),
+              ...meta,
               lastAction: "export",
             },
           },
-        } as any,
+        },
         updatedAt: new Date(),
       })
       .where(and(eq(schema.documents.id, doc.id), eq(schema.documents.userId, session.user.id)))
@@ -88,10 +101,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
 
   // imageData embed
   const prepared = await Promise.all(
-    slides.map(async (s: any) => {
+    slides.map(async (s) => {
       const imageUrl = typeof s.imageUrl === "string" ? s.imageUrl : ""
       const alreadyData = imageUrl.startsWith("data:") ? imageUrl : ""
-      const imageData = alreadyData || (imageUrl ? await toDataUri(req, imageUrl) : "")
+      const imageData = alreadyData || (imageUrl ? await toDataUri(imageUrl) : "")
       return { ...s, layout: normalizeLayoutForExport(s), imageData: imageData || "" }
     })
   )

@@ -1,7 +1,13 @@
 name = "slide-ai-pdf-renderer"
 main = "src/index.ts"
-compatibility_date = "2025-01-30"
+compatibility_date = "2026-12-15"
 compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+[vars]
+PDF_RENDER_DEADLINE_MS = "60000"
+PDF_MAX_CONCURRENT_RENDERS = "2"
 
 [browser]
 binding = "BROWSER"

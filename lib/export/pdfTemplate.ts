@@ -1,4 +1,12 @@
-import type { SlideTheme } from "@/types/slide"
+import type { Slide, SlideTheme } from "@/types/slide"
+
+type ExportTheme = SlideTheme & {
+  exportBackground?: string
+  exportText?: string
+  exportAccent?: string
+}
+
+type PdfSlide = Partial<Omit<Slide, "layout">> & { layout?: string }
 
 function escapeHtml(input: string) {
   return String(input ?? "")
@@ -33,10 +41,10 @@ function cssGradient(theme: SlideTheme) {
   }
 }
 
-export function buildSlidesHtml(slides: any[], theme: SlideTheme) {
-  const bg = theme.palette?.background ?? (theme as any).exportBackground ?? "#ffffff"
-  const fg = theme.palette?.foreground ?? (theme as any).exportText ?? "#111111"
-  const accent = theme.palette?.accent ?? (theme as any).exportAccent ?? "#2563eb"
+export function buildSlidesHtml(slides: PdfSlide[], theme: ExportTheme) {
+  const bg = theme.palette?.background ?? theme.exportBackground ?? "#ffffff"
+  const fg = theme.palette?.foreground ?? theme.exportText ?? "#111111"
+  const accent = theme.palette?.accent ?? theme.exportAccent ?? "#2563eb"
 
   const overlayEnabled = !!(theme.overlay?.enabled || theme.imageStyle?.overlayOnImage)
   const overlayColor = theme.overlay?.color ?? "#000000"
@@ -47,7 +55,7 @@ export function buildSlidesHtml(slides: any[], theme: SlideTheme) {
   const shadowCss = theme.imageStyle?.shadow ? "0 18px 50px rgba(0,0,0,0.25)" : "none"
 
   const slideSections = slides
-    .map((s: any, idx: number) => {
+    .map((s, idx) => {
       const title = escapeHtml(s?.title ?? "")
       const bullets = Array.isArray(s?.bullets) ? s.bullets : []
       const imageUrl = typeof s?.imageUrl === "string" ? s.imageUrl : ""
@@ -291,12 +299,9 @@ export function buildSlidesHtml(slides: any[], theme: SlideTheme) {
         .fullImage .inner {
           position: relative;
           padding: 64px 72px;
-        - height: 720px;
-        - weight: 800px;
-        - box-sizing: border-box;
-        + height: 100%;
-        + weight: 100%;
-        + box-sizing: border-box;
+          height: 100%;
+          width: 100%;
+          box-sizing: border-box;
           color: #fff;
         }
 
