@@ -2,65 +2,63 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
-import type { SlideDeck, DeckMeta } from "@/types/slide"
+import type { Session } from "next-auth"
+import type { SlideDeck, SlideDeckResponse } from "@/types/slide"
+import { deckMetaSchema, slideSchema, themeNameSchema } from "@/server/validation/schemas"
 
 import ChatWorkspace from "@/components/chat/ChatWorkspace"
 import SlideWorkspace from "@/components/slides/SlideWorkspace"
 import LoginScreen from "@/components/auth/LoginScreen"
 import { usePresentations } from "@/components/layout/presentations-context"
+import { createDocument } from "@/lib/api"
 
-type SlideDeckResponse = {
-  id?: string
-  title?: string
-  slides?: any[]
-  content?: any
-  themeName?: string
-  meta?: DeckMeta
-  updatedAt?: string
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+function parseSlides(value: unknown) {
+  if (!Array.isArray(value)) return null
+  const parsed = value.map((slide) => slideSchema.safeParse(slide))
+  return parsed.every((slide) => slide.success)
+    ? parsed.map((slide) => slide.data)
+    : null
 }
 
 function normalizeDeck(raw: SlideDeckResponse): SlideDeck | null {
   const id = raw.id
   if (!id) return null
 
-  const slidesFromSlides = Array.isArray(raw.slides) ? raw.slides : null
-  const slidesFromLegacy = Array.isArray(raw.content) ? raw.content : null
-
-  const slidesFromArtifact =
-    raw.content &&
-    typeof raw.content === "object" &&
-    (raw.content as any).artifact?.state?.deck?.slides
+  const content = asRecord(raw.content)
+  const artifact = asRecord(content?.artifact)
+  const state = asRecord(artifact?.state)
+  const artifactDeck = asRecord(state?.deck)
 
   const slides =
-    slidesFromSlides ??
-    slidesFromLegacy ??
-    (Array.isArray(slidesFromArtifact) ? slidesFromArtifact : [])
-
-  const themeFromArtifact =
-    raw.content &&
-    typeof raw.content === "object" &&
-    (raw.content as any).artifact?.state?.deck?.themeName
-
-  const titleFromArtifact =
-    raw.content &&
-    typeof raw.content === "object" &&
-    (raw.content as any).artifact?.state?.deck?.title
-
-  const metaFromArtifact =
-    raw.content &&
-    typeof raw.content === "object" &&
-    (raw.content as any).artifact?.state?.deck?.meta
+    parseSlides(raw.slides) ??
+    parseSlides(raw.content) ??
+    parseSlides(artifactDeck?.slides) ??
+    []
+  const titleFromArtifact = typeof artifactDeck?.title === "string" ? artifactDeck.title : undefined
+  const theme = themeNameSchema.safeParse(raw.themeName ?? artifactDeck?.themeName)
+  const meta = deckMetaSchema.safeParse(raw.meta ?? artifactDeck?.meta)
 
   return {
     id,
     title: raw.title ?? titleFromArtifact ?? "Yeni Sunum",
-    slides: slides as any[],
-    themeName: raw.themeName ?? themeFromArtifact ?? "Default",
-    meta: (raw.meta ?? metaFromArtifact ?? undefined) as any,
+    subtitle: raw.subtitle ?? (typeof artifactDeck?.subtitle === "string" ? artifactDeck.subtitle : undefined),
+    language: raw.language ?? (typeof artifactDeck?.language === "string" ? artifactDeck.language : "tr"),
+    audience: raw.audience ?? (typeof artifactDeck?.audience === "string" ? artifactDeck.audience : undefined),
+    tone: raw.tone ?? (typeof artifactDeck?.tone === "string" ? artifactDeck.tone : undefined),
+    aspectRatio: "16:9",
+    slides,
+    themeName: theme.success ? theme.data : "Default",
+    meta: meta.success ? meta.data : undefined,
   }
 }
 
-export default function HomeClient({ session }: { session: any }) {
+export default function HomeClient({ session }: { session: Session | null }) {
   const router = useRouter()
   const sp = useSearchParams()
   const docParam = sp.get("doc")
@@ -69,9 +67,9 @@ export default function HomeClient({ session }: { session: any }) {
 
   const [deckId, setDeckId] = useState<string | null>(null)
   const [deck, setDeck] = useState<SlideDeck | null>(null)
-  const [deckVersion, setDeckVersion] = useState<number>(0)
+  const [deckVersion, setDeckVersion] = useState<number>(1)
 
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => session !== null)
 
   const lastLoadedDeckIdRef = useRef<string | null>(null)
 
@@ -92,7 +90,7 @@ export default function HomeClient({ session }: { session: any }) {
     lastLoadedDeckIdRef.current = fixed.id
     setDeck(fixed)
     setDeckId(fixed.id)
-    setDeckVersion((v) => v + 1)
+    setDeckVersion(typeof raw.version === "number" ? raw.version : 1)
   }
 
   async function loadLatestDeck() {
@@ -110,17 +108,14 @@ export default function HomeClient({ session }: { session: any }) {
     lastLoadedDeckIdRef.current = fixed.id
     setDeck(fixed)
     setDeckId(fixed.id)
-    setDeckVersion((v) => v + 1)
+    setDeckVersion(typeof raw.version === "number" ? raw.version : 1)
   }
 
   // ✅ Chat ilk mesajda deck yoksa otomatik oluşturacak fonksiyon
   async function ensureDeckId(): Promise<string> {
     if (deckId) return deckId
 
-    const res = await fetch("/api/documents", { method: "POST" })
-    if (!res.ok) throw new Error("Failed to create document")
-
-    const raw: SlideDeckResponse = await res.json()
+    const raw: SlideDeckResponse = await createDocument()
     const fixed = normalizeDeck(raw)
     if (!fixed) throw new Error("Invalid created document")
 
@@ -135,7 +130,7 @@ export default function HomeClient({ session }: { session: any }) {
       title: fixed.title ?? "Yeni Sunum",
       meta: fixed.meta ?? {},
     })
-    setDeckVersion((v) => v + 1)
+    setDeckVersion(typeof raw.version === "number" ? raw.version : 1)
 
     // ✅ URL’ye yaz ki About/Profile’dan dönünce aynı deck açılsın
     router.replace(`/?doc=${encodeURIComponent(fixed.id)}`)
@@ -144,7 +139,6 @@ export default function HomeClient({ session }: { session: any }) {
 
   useEffect(() => {
     if (!session) {
-      setLoading(false)
       return
     }
 
@@ -184,16 +178,16 @@ export default function HomeClient({ session }: { session: any }) {
         centered={!hasSlides}
         deckId={deckId}
         ensureDeckId={ensureDeckId}
-        onGeneratedOrUpdated={async (raw: any | null) => {
+        onGeneratedOrUpdated={async (raw: SlideDeckResponse | null) => {
           if (!raw) return
 
-          const fixed = normalizeDeck(raw as any)
+          const fixed = normalizeDeck(raw)
           if (!fixed) return
 
           lastLoadedDeckIdRef.current = fixed.id
           setDeck(fixed)
           setDeckId(fixed.id)
-          setDeckVersion((v) => v + 1)
+          setDeckVersion(typeof raw.version === "number" ? raw.version : 1)
 
           await refreshPresentations()
           router.replace(`/?doc=${encodeURIComponent(fixed.id)}`)
@@ -207,7 +201,7 @@ export default function HomeClient({ session }: { session: any }) {
             deck={deck}
             deckId={deckId}
             deckVersion={deckVersion}
-            onSaved={refreshPresentations as any}
+            onSaved={refreshPresentations}
           />
         </div>
       ) : null}

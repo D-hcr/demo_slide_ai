@@ -56,15 +56,36 @@ The app runs at `http://localhost:3000`; its local-only `PDF_WORKER_LOCAL_URL` d
 
 Copy `.env.example` and fill in:
 
-- `APP_ORIGIN`: canonical application origin; HTTPS is required in production.
+- `APP_ORIGIN`, `AUTH_URL`: matching canonical application/Auth.js origins; HTTPS is required in production. Start OAuth from this exact hostname so host-only PKCE cookies reach the callback.
 - `AUTH_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`: Auth.js credentials.
 - `DATABASE_URL`: a PostgreSQL URL. Use verified TLS, for example `sslmode=verify-full`.
-- `GROQ_API_KEY`: AI provider key.
+- `GROQ_API_KEY`: AI provider key. It is resolved lazily when an AI operation runs, so builds do not require a real key.
+- `GROQ_MODEL`: Groq model name; defaults to the catalog-verified `openai/gpt-oss-20b`. The retired `llama-3.1-8b-instant` value is mapped to this model for local backward compatibility.
+- `AI_REQUEST_TIMEOUT_MS`, `AI_TOTAL_TIMEOUT_MS`: per-attempt and total AI deadlines.
+- `AI_MAX_RETRIES`, `AI_RETRY_DELAY_MS`: bounded application retry policy. The provider SDK has its own retries disabled.
+- `AI_MAX_OUTPUT_TOKENS`, `AI_MAX_RESPONSE_BYTES`: provider output-token and validated response-byte ceilings.
 - `IMAGE_FETCH_ALLOWED_HOSTS`: comma-separated exact image hostnames. The default is `image.pollinations.ai`.
 - `PDF_RENDER_TOKEN`: shared app-to-renderer secret.
 - `PDF_WORKER_LOCAL_URL`: optional, non-production, loopback-only renderer URL.
 
 `DATABASE_TLS_ALLOW_INSECURE_LOCAL=true` is an escape hatch only for non-production databases on loopback. It is rejected in production and for remote hosts.
+
+## Runtime validation and limits
+
+New AI output and API mutation data is validated with strict runtime schemas. Legacy JSONB documents are read through a separate non-destructive compatibility parser; strict validation is applied before new data can be written.
+
+Central limits are defined in `server/validation/limits.ts`:
+
+- Request body: 256 KiB, enforced while streaming rather than trusting `Content-Length`.
+- Topic/audience/tone: 500/120/80 characters.
+- Chat message: 2,000 characters; history: 20 messages and 12,000 total characters.
+- Deck: at most 30 slides; title: 200 characters.
+- Slide title: 160 characters; at most 10 bullets of 500 characters each.
+- Speaker notes: 4,000 characters; image prompt: 1,000 characters.
+- AI response: 512 KiB; default output limit: 4,096 tokens.
+- AI deadlines: 25 seconds per attempt and 55 seconds total, with one retry by default.
+
+Limits reject the operation with a structured error; user content is not silently truncated. Rate limiting is intentionally deferred to the data-integrity/concurrency phase.
 
 ## Validation
 
@@ -73,6 +94,7 @@ Run the local quality gates:
 ```bash
 npm run typecheck:all
 npm test
+npm run test:phase2
 npm --prefix workers/pdf-renderer test
 npm run lint
 npm audit --omit=dev

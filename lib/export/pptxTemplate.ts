@@ -1,6 +1,6 @@
 // /lib/export/pptxTemplate.ts
 import PptxGenJS from "pptxgenjs"
-import type { SlideTheme } from "@/types/slide"
+import type { PresentationElement, SlideTheme } from "@/types/slide"
 
 type AnySlide = {
   id?: string
@@ -10,11 +10,13 @@ type AnySlide = {
   imageData?: string
   imagePrompt?: string
   layout?: "text-left" | "image-left" | "full-image" | string
+  elements?: PresentationElement[]
+  background?: { color?: string; imageUrl?: string }
 }
 
-function clampBullets(bullets: any): string[] {
+function clampBullets(bullets: unknown): string[] {
   if (!Array.isArray(bullets)) return []
-  return bullets.map((b) => String(b ?? "").trim()).filter(Boolean).slice(0, 10)
+  return bullets.map((bullet) => String(bullet ?? "").trim()).filter(Boolean).slice(0, 10)
 }
 
 function hex(input: string | undefined | null, fallback: string) {
@@ -107,6 +109,79 @@ function fitCover(imgW: number, imgH: number, boxX: number, boxY: number, boxW: 
   return { x, y, w, h }
 }
 
+function addCanonicalElements(args: {
+  slide: ReturnType<PptxGenJS["addSlide"]>
+  elements: PresentationElement[]
+  theme: SlideTheme
+  width: number
+  height: number
+}) {
+  const visible = args.elements.filter((element) => !element.hidden).sort((left, right) => left.zIndex - right.zIndex)
+  for (const element of visible) {
+    const x = element.x * args.width
+    const y = element.y * args.height
+    const w = element.width * args.width
+    const h = element.height * args.height
+    if (element.type === "shape") {
+      args.slide.addShape(PptxGenJS.ShapeType.rect, {
+        x, y, w, h,
+        rotate: element.rotation,
+        fill: {
+          color: hex(element.backgroundColor, "FFFFFF"),
+          transparency: opacityToPptxTransparency(element.opacity),
+        },
+        line: element.border
+          ? { color: hex(element.border.color, "000000"), width: element.border.width }
+          : { color: "FFFFFF", transparency: 100 },
+      })
+      continue
+    }
+    if (element.type === "image") {
+      if (element.imageUrl?.startsWith("data:")) {
+        args.slide.addImage({
+          data: element.imageUrl,
+          x, y, w, h,
+          rotate: element.rotation,
+          transparency: opacityToPptxTransparency(element.opacity),
+          sizing: { type: element.crop?.objectFit ?? "cover", w, h },
+        })
+      } else {
+        args.slide.addShape(PptxGenJS.ShapeType.rect, {
+          x, y, w, h,
+          fill: { color: "E2E8F0" },
+          line: { color: "CBD5E1" },
+        })
+        args.slide.addText("Görsel kullanılamıyor", {
+          x, y: y + h / 2 - 0.15, w, h: 0.3,
+          align: "center", fontSize: 12, color: "64748B",
+        })
+      }
+      continue
+    }
+    const text = element.type === "list"
+      ? (element.items ?? []).map((item) => `• ${item}`).join("\n")
+      : element.text ?? ""
+    args.slide.addText(text, {
+      x, y, w, h,
+      rotate: element.rotation,
+      fontFace: element.fontFamily ?? args.theme.bodyFont ?? "Arial",
+      fontSize: element.fontSize ?? 28,
+      bold: (element.fontWeight ?? 500) >= 700,
+      color: hex(element.color, hex(args.theme.palette.foreground, "111111")),
+      align: element.alignment ?? "left",
+      breakLine: false,
+      margin: (element.padding ?? 0) / 72,
+      transparency: opacityToPptxTransparency(element.opacity),
+      valign: "middle",
+      fit: "shrink",
+      lineSpacingMultiple: element.lineHeight ?? 1.2,
+      fill: element.backgroundColor
+        ? { color: hex(element.backgroundColor, "FFFFFF") }
+        : { color: "FFFFFF", transparency: 100 },
+    })
+  }
+}
+
 export async function buildPptxBuffer(args: {
   slides: AnySlide[]
   theme: SlideTheme
@@ -118,9 +193,8 @@ export async function buildPptxBuffer(args: {
   const W = 13.333
   const H = 7.5
 
-  const bg = hex(args.theme.palette?.background ?? (args.theme as any).exportBackground, "FFFFFF")
-  const fg = hex(args.theme.palette?.foreground ?? (args.theme as any).exportText, "111111")
-  const accent = hex(args.theme.palette?.accent ?? (args.theme as any).exportAccent, "2563EB")
+  const bg = hex(args.theme.palette.background, "FFFFFF")
+  const fg = hex(args.theme.palette.foreground, "111111")
   const muted = hex(args.theme.palette?.muted ?? "64748b", "64748b")
 
   const allowOverlay = args.theme.exportRules?.pptx?.allowOverlay !== false
@@ -132,7 +206,12 @@ export async function buildPptxBuffer(args: {
     const s = args.slides[idx]
     const slide = pptx.addSlide()
 
-    slide.background = { color: bg }
+    slide.background = { color: hex(s.background?.color, bg) }
+
+    if (s.elements?.length) {
+      addCanonicalElements({ slide, elements: s.elements, theme: args.theme, width: W, height: H })
+      continue
+    }
 
     const title = String(s?.title ?? "").trim() || "Slide Title"
     const bullets = clampBullets(s?.bullets)
@@ -140,14 +219,14 @@ export async function buildPptxBuffer(args: {
     const titleSize = fitFontSizeByLength(title, 36, 24)
 
     // accent bar + meta
-    slide.addShape(pptx.ShapeType.roundRect as any, {
+    slide.addShape(pptx.ShapeType.roundRect, {
       x: 0.85,
       y: 0.5,
       w: 1.0,
       h: 0.12,
       fill: { color: bg }, // ✅ slide background
       line: { color: bg, transparency: 100 },
-    } as any)
+    })
 
     slide.addText(`Slide ${idx + 1}`, {
       x: 1.95,
@@ -249,14 +328,14 @@ export async function buildPptxBuffer(args: {
     const textW = leftIsImage ? W - textX - 0.85 : W - 0.85 - imgW - 0.6 - 0.85
 
     // image card bg
-    slide.addShape(pptx.ShapeType.roundRect as any, {
+    slide.addShape(pptx.ShapeType.roundRect, {
       x: imgX,
       y: imgY,
       w: imgW,
       h: imgH,
       fill: { color: "FFFFFF", transparency: 100 },
       line: { color: "FFFFFF", transparency: 100},
-    } as any)
+    })
 
     if (dataUri) {
       const size = getImageSizeFromDataUri(dataUri)
@@ -306,5 +385,8 @@ export async function buildPptxBuffer(args: {
   }
 
   const out = await pptx.write({ outputType: "nodebuffer" })
-  return Buffer.from(out as any)
+  if (typeof out === "string") return Buffer.from(out)
+  if (out instanceof ArrayBuffer) return Buffer.from(out)
+  if (out instanceof Uint8Array) return Buffer.from(out.buffer, out.byteOffset, out.byteLength)
+  throw new Error("PPTX generation returned an unsupported output type")
 }

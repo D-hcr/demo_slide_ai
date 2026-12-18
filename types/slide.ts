@@ -1,88 +1,45 @@
-// /home/hacer/Desktop/slied_project/slide-ai/types/slide.ts
+import type {
+  DeckMeta,
+  Slide,
+  SlideDeck,
+  SlideLayout,
+  SlidesArtifact,
+  SlideTheme,
+  PresentationElement,
+  PresentationPlan,
+} from "@/server/validation/schemas"
 
-export type DeckMeta = {
-  topic?: string
-  audience?: string
-  tone?: string
-}
-
-export interface Slide {
-  id: string
-  title: string
-  bullets: string[]
-  imagePrompt: string
-  imageUrl?: string
-  layout?: "text-left" | "image-left" | "full-image"
-  style?: {
-    background?: string
-    accent?: string
-  }
-  notes?: string
-}
-
-export interface SlideDeck {
-  id: string
-  title: string
-  slides: Slide[]
-  themeName: string
-  meta?: DeckMeta // ✅ NEW
+export type {
+  DeckMeta,
+  Slide,
+  SlideDeck,
+  SlideLayout,
+  SlidesArtifact,
+  SlideTheme,
+  PresentationElement,
+  PresentationPlan,
 }
 
 export interface SlideDeckResponse {
   id?: string
   title?: string
+  subtitle?: string
+  language?: string
+  audience?: string
+  tone?: string
+  aspectRatio?: "16:9"
   slides?: Slide[]
-  content?: any
+  content?: unknown
   themeName?: string
-  meta?: DeckMeta // ✅ NEW
+  meta?: DeckMeta
   pastLen?: number
   futureLen?: number
   version?: number
 }
 
-/** ✅ NEW THEME MODEL (UI + Export ortak) */
-export type SlideTheme = {
-  name: string
-
-  backgroundClass: string
-  textClass: string
-  accentClass: string
-
-  titleSize: string
-  bulletSize: string
-  fontFamily: string
-
-  palette: {
-    background: string
-    foreground: string
-    accent: string
-    muted: string
-  }
-
-  gradient?: {
-    enabled: boolean
-    direction: "top-bottom" | "bottom-top" | "left-right" | "right-left"
-    from: string
-    to: string
-  }
-
-  overlay?: {
-    enabled: boolean
-    color: string
-    opacity: number
-  }
-
-  imageStyle?: {
-    radius: number
-    shadow: boolean
-    overlayOnImage: boolean
-  }
-
-  exportRules?: {
-    pdf?: { forceExactColors: boolean }
-    pptx?: { allowOverlay: boolean }
-  }
-}
+export type SlideContent = Pick<Slide, "title" | "bullets">
+export type SlideImage = Pick<Slide, "imagePrompt" | "imageUrl">
+export type SlideNotes = Slide["notes"]
 
 export type ArtifactType = "slides"
 export type ArtifactStatus = "ready" | "loading" | "error"
@@ -93,23 +50,7 @@ export type ArtifactMeta = {
   lastAction?: "create" | "update" | "regenerate" | "manual-edit" | "export" | "undo" | "redo" | null
 }
 
-export type SlidesArtifactState = {
-  deck: SlideDeck
-  past?: SlideDeck[] // ✅ undo stack
-  future?: SlideDeck[] // ✅ redo stack
-  history?: SlideDeck[] // backward compat
-}
-
-export type SlidesArtifact = {
-  id: string
-  type: "slides"
-  title: string
-  version: number
-  state: SlidesArtifactState
-  meta?: ArtifactMeta
-  createdAt?: string
-  updatedAt?: string
-}
+export type SlidesArtifactState = SlidesArtifact["state"]
 
 export type DocumentContent =
   | {

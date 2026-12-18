@@ -21,6 +21,7 @@ export default async function DocumentPage({ params }: PageProps) {
       content: schema.documents.content,
       themeName: schema.documents.themeName,
       updatedAt: schema.documents.updatedAt,
+      version: schema.documents.version,
     })
     .from(schema.documents)
     .where(and(eq(schema.documents.id, id), eq(schema.documents.userId, session.user.id)))
@@ -34,21 +35,18 @@ export default async function DocumentPage({ params }: PageProps) {
     title: document.title,
     themeName: document.themeName ?? "Default",
     content: document.content,
-  } as any)
+    version: document.version,
+    updatedAt: document.updatedAt,
+  })
 
   const deck = extracted.state.deck
 
   return (
     <div className="min-h-screen bg-zinc-950 p-6 text-zinc-100">
       <SlideWorkspace
-        deck={{
-          id: document.id,
-          title: deck.title ?? document.title,
-          slides: deck.slides ?? [],
-          themeName: deck.themeName ?? document.themeName ?? "Default",
-        } as any}
+        deck={deck}
         deckId={document.id}
-        deckVersion={new Date(document.updatedAt).getTime()}
+        deckVersion={document.version}
       />
     </div>
   )

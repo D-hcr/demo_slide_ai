@@ -1,189 +1,123 @@
 import type { SlideTheme } from "@/types/slide"
 
-const base = {
-  titleSize: "text-4xl",
-  bulletSize: "text-xl",
-  fontFamily: "font-sans",
-} as const
-
-const baseRules = {
-  imageStyle: {
-    radius: 20,
-    shadow: true,
-    overlayOnImage: false, // ✅ default: otomatik karartma YOK
-  },
-  exportRules: {
-    pdf: { forceExactColors: true },
-    pptx: { allowOverlay: true },
-  },
-} as const
-
-function makeTheme(t: SlideTheme): Readonly<SlideTheme> {
-  // shallow freeze yeterli (nested objeler zaten literal + as const)
-  return Object.freeze(t)
+type ThemeInput = Pick<SlideTheme, "name" | "palette"> & {
+  headingFont: string
+  bodyFont: string
+  gradient?: SlideTheme["gradient"]
+  imageRadius?: number
+  overlay?: SlideTheme["overlay"]
 }
 
-export const defaultTheme = makeTheme({
-  name: "Default",
-  backgroundClass: "bg-white",
-  textClass: "text-zinc-900",
-  accentClass: "text-blue-600",
-  ...base,
+function theme(input: ThemeInput): Readonly<SlideTheme> {
+  return Object.freeze({
+    name: input.name,
+    backgroundClass: "",
+    textClass: "",
+    accentClass: "",
+    titleSize: "text-5xl",
+    bulletSize: "text-2xl",
+    fontFamily: "font-sans",
+    headingFont: input.headingFont,
+    bodyFont: input.bodyFont,
+    minimumFontSize: 18,
+    spacing: { safeMargin: 64, gap: 32 },
+    palette: input.palette,
+    gradient: input.gradient ?? {
+      enabled: false,
+      direction: "top-bottom",
+      from: input.palette.background,
+      to: input.palette.background,
+    },
+    overlay: input.overlay ?? { enabled: true, color: "#020617", opacity: 0.52 },
+    imageStyle: { radius: input.imageRadius ?? 22, shadow: true, overlayOnImage: false },
+    exportRules: { pdf: { forceExactColors: true }, pptx: { allowOverlay: true } },
+  } satisfies SlideTheme)
+}
 
-  palette: {
-    background: "#ffffff",
-    foreground: "#111111",
-    accent: "#2563eb",
-    muted: "#64748b",
-  },
+export const modernTheme = theme({
+  name: "Modern",
+  headingFont: "Inter",
+  bodyFont: "Inter",
+  palette: { background: "#f8fafc", foreground: "#0f172a", accent: "#2563eb", muted: "#64748b" },
+  gradient: { enabled: true, direction: "right-left", from: "#eff6ff", to: "#f8fafc" },
+})
 
-  gradient: { enabled: false, direction: "top-bottom", from: "#ffffff", to: "#ffffff" },
-  overlay: { enabled: false, color: "#000000", opacity: 0.35 },
+export const editorialTheme = theme({
+  name: "Editorial",
+  headingFont: "Georgia",
+  bodyFont: "Arial",
+  palette: { background: "#faf7f2", foreground: "#292524", accent: "#b45309", muted: "#78716c" },
+  imageRadius: 6,
+})
 
-  // ✅ shared ref olmasın diye spread (defansif)
-  imageStyle: { ...baseRules.imageStyle },
-  exportRules: { ...baseRules.exportRules },
-} satisfies SlideTheme)
+export const educationTheme = theme({
+  name: "Education",
+  headingFont: "Trebuchet MS",
+  bodyFont: "Arial",
+  palette: { background: "#f0fdfa", foreground: "#134e4a", accent: "#f97316", muted: "#0f766e" },
+  gradient: { enabled: true, direction: "top-bottom", from: "#ecfeff", to: "#f0fdfa" },
+  imageRadius: 28,
+})
 
-export const darkTheme = makeTheme({
+export const corporateTheme = theme({
+  name: "Corporate",
+  headingFont: "Arial",
+  bodyFont: "Arial",
+  palette: { background: "#ffffff", foreground: "#172554", accent: "#0369a1", muted: "#475569" },
+  imageRadius: 12,
+})
+
+export const darkTheme = theme({
   name: "Dark",
-  backgroundClass: "bg-zinc-950",
-  textClass: "text-zinc-50",
-  accentClass: "text-sky-300",
-  ...base,
+  headingFont: "Inter",
+  bodyFont: "Inter",
+  palette: { background: "#09090b", foreground: "#fafafa", accent: "#38bdf8", muted: "#a1a1aa" },
+  gradient: { enabled: true, direction: "left-right", from: "#020617", to: "#18181b" },
+  overlay: { enabled: true, color: "#000000", opacity: 0.62 },
+})
 
-  palette: {
-    background: "#0b0f19",
-    foreground: "#ffffff",
-    accent: "#38bdf8",
-    muted: "#94a3b8",
-  },
-
-  gradient: { enabled: false, direction: "top-bottom", from: "#0b0f19", to: "#0b0f19" },
-  overlay: { enabled: false, color: "#000000", opacity: 0.45 },
-
-  imageStyle: { ...baseRules.imageStyle },
-  exportRules: { ...baseRules.exportRules },
-} satisfies SlideTheme)
-
-export const sunsetTheme = makeTheme({
-  name: "Sunset",
-  backgroundClass: "bg-orange-50",
-  textClass: "text-zinc-900",
-  accentClass: "text-orange-600",
-  ...base,
-
-  palette: {
-    background: "#fff7ed",
-    foreground: "#111111",
-    accent: "#ea580c",
-    muted: "#7c2d12",
-  },
-
-  // ✅ örnek gradient preset (kapalı geliyor)
-  gradient: { enabled: false, direction: "top-bottom", from: "#fff7ed", to: "#fed7aa" },
-  overlay: { enabled: false, color: "#000000", opacity: 0.35 },
-
-  imageStyle: { ...baseRules.imageStyle },
-  exportRules: { ...baseRules.exportRules },
-} satisfies SlideTheme)
-
-export const forestTheme = makeTheme({
-  name: "Forest",
-  backgroundClass: "bg-emerald-50",
-  textClass: "text-zinc-900",
-  accentClass: "text-emerald-700",
-  ...base,
-
-  palette: {
-    background: "#ecfdf5",
-    foreground: "#0f172a",
-    accent: "#047857",
-    muted: "#065f46",
-  },
-
-  gradient: { enabled: false, direction: "top-bottom", from: "#ecfdf5", to: "#bbf7d0" },
-  overlay: { enabled: false, color: "#000000", opacity: 0.35 },
-
-  imageStyle: { ...baseRules.imageStyle },
-  exportRules: { ...baseRules.exportRules },
-} satisfies SlideTheme)
-
-export const royalTheme = makeTheme({
-  name: "Royal",
-  backgroundClass: "bg-indigo-50",
-  textClass: "text-zinc-900",
-  accentClass: "text-indigo-700",
-  ...base,
-
-  palette: {
-    background: "#eef2ff",
-    foreground: "#0f172a",
-    accent: "#4338ca",
-    muted: "#475569",
-  },
-
-  gradient: { enabled: false, direction: "left-right", from: "#eef2ff", to: "#e0e7ff" },
-  overlay: { enabled: false, color: "#000000", opacity: 0.35 },
-
-  imageStyle: { ...baseRules.imageStyle },
-  exportRules: { ...baseRules.exportRules },
-} satisfies SlideTheme)
-
-export const minimalTheme = makeTheme({
+export const minimalTheme = theme({
   name: "Minimal",
-  backgroundClass: "bg-white",
-  textClass: "text-zinc-950",
-  accentClass: "text-zinc-900",
-  ...base,
+  headingFont: "Helvetica Neue",
+  bodyFont: "Helvetica Neue",
+  palette: { background: "#ffffff", foreground: "#09090b", accent: "#18181b", muted: "#71717a" },
+  imageRadius: 0,
+  overlay: { enabled: true, color: "#000000", opacity: 0.44 },
+})
 
-  palette: {
-    background: "#ffffff",
-    foreground: "#0a0a0a",
-    accent: "#111111",
-    muted: "#52525b",
-  },
+export const defaultTheme = modernTheme
 
-  gradient: { enabled: false, direction: "top-bottom", from: "#ffffff", to: "#ffffff" },
-  overlay: { enabled: false, color: "#000000", opacity: 0.35 },
-
-  imageStyle: { ...baseRules.imageStyle },
-  exportRules: { ...baseRules.exportRules },
-} satisfies SlideTheme)
-
-/** ✅ sabit sıra, sabit referans */
 export const slideThemes = Object.freeze([
-  defaultTheme,
+  modernTheme,
+  editorialTheme,
+  educationTheme,
+  corporateTheme,
   darkTheme,
   minimalTheme,
-  royalTheme,
-  forestTheme,
-  sunsetTheme,
 ] as const)
 
-/** ✅ toleranslı tema bulma (trim + case-insensitive) */
-export function getThemeByName(name?: string): SlideTheme {
-  const q = (name ?? "").trim().toLowerCase()
-  if (!q) return defaultTheme
-  return slideThemes.find((t) => t.name.toLowerCase() === q) ?? defaultTheme
+const legacyThemeAliases: Record<string, SlideTheme["name"]> = {
+  default: "Modern",
+  sunset: "Editorial",
+  forest: "Education",
+  royal: "Corporate",
 }
 
-/** ✅ DB / LLM’den gelen themeName’i güvenli hale getir */
+export function getThemeByName(name?: string): SlideTheme {
+  const query = (name ?? "").trim().toLowerCase()
+  const resolved = legacyThemeAliases[query]?.toLowerCase() ?? query
+  return slideThemes.find((item) => item.name.toLowerCase() === resolved) ?? defaultTheme
+}
+
 export function resolveThemeName(name?: string): string {
   return getThemeByName(name).name
 }
 
-/**
- * ✅ Step 8 hazırlığı (deterministik):
- * konuya göre otomatik tema seçimi (istersen sonra AI ile geliştiririz)
- */
 export function pickThemeForTopic(topic?: string): SlideTheme {
-  const t = (topic ?? "").toLowerCase()
-
-  if (/(finans|bank|yatırım|borsa|risk|compliance|kurumsal)/.test(t)) return royalTheme
-  if (/(enerji|iklim|çevre|sürdürülebilir|yeşil|doğa)/.test(t)) return forestTheme
-  if (/(tasarım|yaratıcı|pazarlama|marka|sunum|storytelling)/.test(t)) return sunsetTheme
-  if (/(teknoloji|yapay zeka|ai|data|siber|cloud|saas)/.test(t)) return darkTheme
-
-  return defaultTheme
+  const value = (topic ?? "").toLocaleLowerCase("tr-TR")
+  if (/(okul|eğitim|öğrenci|bilim|uzay|güneş sistemi)/.test(value)) return educationTheme
+  if (/(finans|bank|yatırım|kurumsal|strateji)/.test(value)) return corporateTheme
+  if (/(hikâye|kültür|sanat|tarih|yayın)/.test(value)) return editorialTheme
+  if (/(teknoloji|yapay zeka|siber|veri|cloud)/.test(value)) return darkTheme
+  return modernTheme
 }

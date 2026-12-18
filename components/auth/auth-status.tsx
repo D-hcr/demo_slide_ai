@@ -1,10 +1,24 @@
 "use client";
 
+import { useRef, useState } from "react";
 import { signIn, signOut, useSession } from "next-auth/react";
 import Image from "next/image";
+import { createSignInGate, startSingleSignIn } from "@/lib/auth/signInGuard";
 
 export default function AuthStatus() {
   const { data: session, status } = useSession();
+  const gate = useRef(createSignInGate());
+  const [signInPending, setSignInPending] = useState(false);
+
+  async function handleSignIn() {
+    if (gate.current.isPending()) return;
+    setSignInPending(true);
+    try {
+      await startSingleSignIn(gate.current, () => signIn("google", { redirectTo: "/" }));
+    } catch {
+      setSignInPending(false);
+    }
+  }
 
   if (status === "loading") {
     return <p>Yükleniyor...</p>;
@@ -13,10 +27,13 @@ export default function AuthStatus() {
   if (!session) {
     return (
       <button
-        onClick={() => signIn("google")}
-        className="rounded-lg bg-black px-6 py-3 text-white hover:bg-zinc-800"
+        type="button"
+        onClick={handleSignIn}
+        disabled={signInPending}
+        aria-busy={signInPending}
+        className="rounded-lg bg-black px-6 py-3 text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
       >
-        Google ile giriş yap
+        {signInPending ? "Google'a yönlendiriliyor…" : "Google ile giriş yap"}
       </button>
     );
   }

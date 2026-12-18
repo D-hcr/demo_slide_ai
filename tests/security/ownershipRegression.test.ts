@@ -25,4 +25,19 @@ describe("document ownership regression", () => {
     expect(source).toContain("session.user.id")
     expect(source).toMatch(/eq\(schema\.documents\.userId,\s*session\.user\.id\)/)
   })
+
+  it.each([
+    "app/api/generate/route.ts",
+    "app/api/slides/regenerate/route.ts",
+    "app/api/image/generate/route.ts",
+    "app/api/documents/route.ts",
+    "app/api/documents/[id]/route.ts",
+    "app/api/documents/[id]/chat/route.ts",
+    "app/api/documents/[id]/meta/route.ts",
+    "app/api/documents/[id]/duplicate/route.ts",
+  ])("uses the central safe API error envelope in %s", async (route) => {
+    const source = await readFile(resolve(process.cwd(), route), "utf8")
+    expect(source).toContain("apiErrorResponse")
+    expect(source).toContain("requestId")
+  })
 })

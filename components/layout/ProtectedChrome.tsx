@@ -1,22 +1,19 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import type { Session } from "next-auth"
 import Sidebar from "@/components/sidebar/Sidebar"
+import type { Presentation } from "@/components/sidebar/PresentationList"
 import { PresentationsProvider } from "./presentations-context"
-
-type Presentation = {
-  id: string
-  title: string
-  updatedAt: string
-}
+import { createDocument } from "@/lib/api"
 
 export default function ProtectedChrome({
   user,
   presentations: initialPresentations,
   children,
 }: {
-  user: any
+  user: Session["user"]
   presentations: Presentation[]
   children: React.ReactNode
 }) {
@@ -25,10 +22,13 @@ export default function ProtectedChrome({
   const sp = useSearchParams()
 
   const [presentations, setPresentations] = useState<Presentation[]>(initialPresentations ?? [])
+  const createPendingRef = useRef(false)
+  const [createPending, setCreatePending] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
 
   // ✅ Server’dan yeni prop geldiyse state’i senkronla (örn router.refresh ile)
   useEffect(() => {
-    setPresentations(initialPresentations ?? [])
+    queueMicrotask(() => setPresentations(initialPresentations ?? []))
   }, [initialPresentations])
 
   const activeId = useMemo(() => {
@@ -49,12 +49,20 @@ export default function ProtectedChrome({
   }
 
   async function handleNew() {
-    const res = await fetch("/api/documents", { method: "POST" })
-    if (!res.ok) return
-    const created = (await res.json()) as { id?: string }
-    await refreshPresentations()
-    if (created?.id) await goHomeWithDoc(created.id)
-    else router.push("/")
+    if (createPendingRef.current) return
+    createPendingRef.current = true
+    setCreatePending(true)
+    setCreateError(null)
+    try {
+      const created = await createDocument()
+      await refreshPresentations()
+      await goHomeWithDoc(created.id)
+    } catch (error: unknown) {
+      setCreateError(error instanceof Error ? error.message : "Failed to create document")
+    } finally {
+      createPendingRef.current = false
+      setCreatePending(false)
+    }
   }
 
   async function handleDuplicate(id: string) {
@@ -104,6 +112,8 @@ export default function ProtectedChrome({
             goHomeWithDoc(id)
           }}
           onNew={handleNew}
+          newPending={createPending}
+          newError={createError}
           onRename={handleRename}
           onDelete={handleDelete}
           onDuplicate={handleDuplicate}

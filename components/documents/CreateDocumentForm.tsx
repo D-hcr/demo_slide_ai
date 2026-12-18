@@ -3,6 +3,7 @@
 
 import { useState } from "react"
 import type { SlideDeck } from "@/types/slide"
+import { readApiError } from "@/lib/api/clientError"
 
 export default function CreateDocumentForm({
   onGenerated,
@@ -30,14 +31,13 @@ export default function CreateDocumentForm({
         body: JSON.stringify({ topic, audience, tone }),
       })
 
-      if (!res.ok) throw new Error("Slide oluşturulamadı")
+      if (!res.ok) throw new Error(await readApiError(res, "Slide oluşturulamadı"))
 
       const deck: SlideDeck = await res.json()
       onGenerated(deck)
       setTopic("")
-    } catch (err: any) {
-      console.error(err)
-      setError(err.message ?? "Bir hata oluştu")
+    } catch (error: unknown) {
+      setError(error instanceof Error ? error.message : "Bir hata oluştu")
     } finally {
       setLoading(false)
     }

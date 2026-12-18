@@ -4,11 +4,30 @@ import { useEffect, useRef, useState } from "react";
 import ChatMessage, { ChatRole } from "./ChatMessage";
 import ChatInput from "./ChatInput";
 import type { SlideDeckResponse } from "@/types/slide";
+import { readApiError } from "@/lib/api/clientError";
 
 type Message = {
   role: ChatRole;
   content: string;
 };
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function parseMessages(value: unknown): Message[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const record = asRecord(entry);
+    if (!record || typeof record.content !== "string") return [];
+    const role = record.role === "user" || record.role === "assistant" || record.role === "system"
+      ? record.role
+      : "assistant";
+    return [{ role, content: record.content }];
+  });
+}
 
 export default function ChatWorkspace({
   centered,
@@ -63,19 +82,13 @@ export default function ChatWorkspace({
 
         if (!res.ok) return;
 
-        const data = await res.json();
+        const data = asRecord(await res.json());
         if (cancelled) return;
 
-        const msgs = Array.isArray(data?.messages) ? data.messages : [];
-        setMessages(
-          msgs.map((m: any) => ({
-            role: (m.role as ChatRole) ?? "assistant",
-            content: String(m.content ?? ""),
-          }))
-        );
+        setMessages(parseMessages(data?.messages));
 
         lastLoadedChatDeckIdRef.current = deckId;
-        onGeneratedRef.current(data?.deck ?? null);
+        onGeneratedRef.current((data?.deck ?? null) as SlideDeckResponse | null);
       } catch {
         // ignore
       } finally {
@@ -106,28 +119,22 @@ export default function ChatWorkspace({
         body: JSON.stringify({ text }),
       });
 
-      if (!res.ok) throw new Error("Chat failed");
+      if (!res.ok) throw new Error(await readApiError(res, "Chat failed"));
 
-      const data = await res.json();
+      const data = asRecord(await res.json());
 
-      const msgs = Array.isArray(data?.messages) ? data.messages : [];
-      setMessages(
-        msgs.map((m: any) => ({
-          role: (m.role as ChatRole) ?? "assistant",
-          content: String(m.content ?? ""),
-        }))
-      );
+      setMessages(parseMessages(data?.messages));
 
       // POST sonrası deck güncellendi
-      onGeneratedRef.current(data?.deck ?? null);
+      onGeneratedRef.current((data?.deck ?? null) as SlideDeckResponse | null);
 
       // ✅ bu deck için chat zaten yüklü sayılır
       lastLoadedChatDeckIdRef.current = idToUse;
-    } catch {
+    } catch (error: unknown) {
       setMessages((m) => m.filter((x) => x.role !== "system"));
       setMessages((m) => [
         ...m,
-        { role: "assistant", content: "Bir hata oluştu." },
+        { role: "assistant", content: error instanceof Error ? error.message : "Bir hata oluştu." },
       ]);
     } finally {
       setLoading(false);
@@ -148,7 +155,7 @@ export default function ChatWorkspace({
         {messages.length === 0 && !loading && (
           <div className="text-zinc-500 text-center mt-24">
             {/* ✅ deck yokken de yazıp gönderebilir (ilk mesaj otomatik deck açar) */}
-            Sunum oluşturmak için konu yaz 👇 (örn: "Güneş Sistemi hakkında 8 sayfalık sunum oluştur")
+            Sunum oluşturmak için konu yaz 👇 (örn: &quot;Güneş Sistemi hakkında 8 sayfalık sunum oluştur&quot;)
           </div>
         )}
 

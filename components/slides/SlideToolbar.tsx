@@ -3,6 +3,7 @@
 
 interface Props {
   onAdd: () => void
+  onDuplicate: () => void
   onDelete: () => void
   onMoveUp: () => void
   onMoveDown: () => void
@@ -29,6 +30,7 @@ interface Props {
 
 export default function SlideToolbar({
   onAdd,
+  onDuplicate,
   onDelete,
   onMoveUp,
   onMoveDown,
@@ -54,6 +56,7 @@ export default function SlideToolbar({
   return (
     <div className="flex gap-2 border-b border-zinc-800 p-3 items-center">
       <button onClick={onAdd} className="btn">➕ Add</button>
+      <button onClick={onDuplicate} className="btn">⧉ Duplicate</button>
       <button onClick={onDelete} className="btn">🗑 Delete</button>
       <button onClick={onMoveUp} className="btn">⬆ Up</button>
       <button onClick={onMoveDown} className="btn">⬇ Down</button>

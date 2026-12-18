@@ -1,39 +1,28 @@
-// /app/api/documents/[id]/route.ts
 import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { db, schema } from "@/db"
 import { and, eq } from "drizzle-orm"
+import { ZodError } from "zod"
 import {
   buildSlidesArtifactEnvelope,
   extractSlidesStateFromDoc,
   isArtifactEnvelope,
-  normalizeSlidesArray,
   pushSnapshot,
   redoState,
   undoState,
 } from "@/lib/artifacts/slidesArtifact"
-import type { DeckMeta } from "@/types/slide"
+import { ApiError, apiErrorResponse, createRequestId, handleApiError } from "@/server/api/errors"
+import { parseDocumentId, parseJsonRequest } from "@/server/validation/request"
+import {
+  documentHistoryActionRequestSchema,
+  documentUpdateRequestSchema,
+  slideDeckSchema,
+} from "@/server/validation/schemas"
+import { assignServerIdsForUpdate } from "@/lib/presentation/canonical"
 
-type Ctx = { params: Promise<{ id: string }> }
+type Context = { params: Promise<{ id: string }> }
 
-function normalizeMeta(input: any): DeckMeta | undefined {
-  if (!input || typeof input !== "object") return undefined
-  const topic = typeof input.topic === "string" ? input.topic.trim() : ""
-  const audience = typeof input.audience === "string" ? input.audience.trim() : ""
-  const tone = typeof input.tone === "string" ? input.tone.trim() : ""
-  const meta: DeckMeta = {}
-  if (topic) meta.topic = topic
-  if (audience) meta.audience = audience
-  if (tone) meta.tone = tone
-  return Object.keys(meta).length ? meta : undefined
-}
-
-export async function GET(_req: Request, context: Ctx) {
-  const session = await auth()
-  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-  const { id } = await context.params
-
+async function ownedDocument(documentId: string, userId: string) {
   const rows = await db
     .select({
       id: schema.documents.id,
@@ -44,232 +33,207 @@ export async function GET(_req: Request, context: Ctx) {
       version: schema.documents.version,
     })
     .from(schema.documents)
-    .where(and(eq(schema.documents.id, id), eq(schema.documents.userId, session.user.id)))
+    .where(and(eq(schema.documents.id, documentId), eq(schema.documents.userId, userId)))
     .limit(1)
+  return rows[0] ?? null
+}
 
-  const doc = rows[0]
-  if (!doc) return NextResponse.json({ error: "Not found" }, { status: 404 })
+export async function GET(_request: Request, context: Context) {
+  const requestId = createRequestId()
+  try {
+    const session = await auth()
+    if (!session?.user?.id) {
+      return apiErrorResponse("AUTHENTICATION_REQUIRED", "Authentication required.", 401, requestId)
+    }
+    const documentId = parseDocumentId((await context.params).id)
+    const document = await ownedDocument(documentId, session.user.id)
+    if (!document) return apiErrorResponse("NOT_FOUND", "Resource not found.", 404, requestId)
+    const extracted = extractSlidesStateFromDoc(document)
 
-  const extracted = extractSlidesStateFromDoc(doc as any)
+    // Existing Phase 1 compatibility behavior is intentionally preserved.
+    // Removing GET-time legacy writes belongs to Phase 3 (BUG-007).
+    if (!isArtifactEnvelope(document.content) || extracted.normChanged) {
+      const envelope = buildSlidesArtifactEnvelope({
+        docId: document.id,
+        title: extracted.state.deck.title,
+        themeName: extracted.state.deck.themeName,
+        state: extracted.state,
+        prevArtifact: extracted.artifact,
+        bumpVersion: false,
+        lastAction: isArtifactEnvelope(document.content) ? "manual-edit" : "create",
+      })
+      await db.update(schema.documents).set({
+        content: envelope,
+        artifactType: "slides",
+        updatedAt: new Date(),
+      }).where(and(eq(schema.documents.id, document.id), eq(schema.documents.userId, session.user.id)))
+    }
 
-  // legacy -> migrate
-  if (!isArtifactEnvelope(doc.content)) {
-    const env = buildSlidesArtifactEnvelope({
-      docId: doc.id,
+    return NextResponse.json({
+      id: document.id,
       title: extracted.state.deck.title,
+      subtitle: extracted.state.deck.subtitle,
+      language: extracted.state.deck.language,
+      audience: extracted.state.deck.audience,
+      tone: extracted.state.deck.tone,
+      aspectRatio: extracted.state.deck.aspectRatio,
+      slides: extracted.state.deck.slides,
       themeName: extracted.state.deck.themeName,
-      state: extracted.state,
-      prevArtifact: null,
-      bumpVersion: false,
-      lastAction: "create",
+      meta: extracted.state.deck.meta ?? null,
+      updatedAt: document.updatedAt,
+      version: document.version,
+      pastLen: extracted.state.past.length,
+      futureLen: extracted.state.future.length,
+    }, { headers: { "x-request-id": requestId } })
+  } catch (error) {
+    return handleApiError(error, requestId)
+  }
+}
+
+export async function PATCH(request: Request, context: Context) {
+  const requestId = createRequestId()
+  try {
+    const session = await auth()
+    if (!session?.user?.id) {
+      return apiErrorResponse("AUTHENTICATION_REQUIRED", "Authentication required.", 401, requestId)
+    }
+    const documentId = parseDocumentId((await context.params).id)
+    const input = await parseJsonRequest(request, documentUpdateRequestSchema)
+    const document = await ownedDocument(documentId, session.user.id)
+    if (!document) return apiErrorResponse("NOT_FOUND", "Resource not found.", 404, requestId)
+    if (document.version !== input.version) {
+      return apiErrorResponse(
+        "CONFLICT",
+        "Document changed since it was loaded. Reload before saving again.",
+        409,
+        requestId
+      )
+    }
+    const extracted = extractSlidesStateFromDoc(document)
+    const candidate = slideDeckSchema.parse({
+      ...extracted.state.deck,
+      title: input.title ?? extracted.state.deck.title,
+      subtitle: input.subtitle ?? extracted.state.deck.subtitle,
+      language: input.language ?? extracted.state.deck.language ?? "tr",
+      audience: input.audience ?? extracted.state.deck.audience,
+      tone: input.tone ?? extracted.state.deck.tone,
+      aspectRatio: input.aspectRatio ?? "16:9",
+      themeName: input.themeName ?? extracted.state.deck.themeName,
+      slides: input.slides,
+      meta: input.meta ?? extracted.state.deck.meta,
     })
-
-    await db
-      .update(schema.documents)
-      .set({ content: env as any, artifactType: "slides", updatedAt: new Date() })
-      .where(and(eq(schema.documents.id, doc.id), eq(schema.documents.userId, session.user.id)))
-  } else if (extracted.normChanged) {
-    const env = buildSlidesArtifactEnvelope({
-      docId: doc.id,
-      title: extracted.state.deck.title,
-      themeName: extracted.state.deck.themeName,
-      state: extracted.state,
+    const nextDeck = assignServerIdsForUpdate(extracted.state.deck, candidate, () => crypto.randomUUID())
+    const nextState = pushSnapshot({ ...extracted.state, deck: nextDeck }, extracted.state.deck)
+    const envelope = buildSlidesArtifactEnvelope({
+      docId: document.id,
+      title: nextDeck.title,
+      themeName: nextDeck.themeName,
+      state: nextState,
       prevArtifact: extracted.artifact,
-      bumpVersion: false,
-      lastAction: "manual-edit",
+      bumpVersion: true,
+      lastAction: "update",
     })
+    const nextVersion = (document.version ?? 1) + 1
+    const updated = await db.update(schema.documents).set({
+        title: nextDeck.title,
+        themeName: nextDeck.themeName,
+        content: envelope,
+        artifactType: "slides",
+        version: nextVersion,
+        updatedAt: new Date(),
+      }).where(and(
+        eq(schema.documents.id, document.id),
+        eq(schema.documents.userId, session.user.id),
+        eq(schema.documents.version, input.version)
+      )).returning()
+    if (updated.length !== 1) {
+      throw new ApiError(
+        "CONFLICT",
+        409,
+        "Document changed while the update was being saved. Reload before retrying."
+      )
+    }
 
-    await db
-      .update(schema.documents)
-      .set({ content: env as any, updatedAt: new Date() })
-      .where(and(eq(schema.documents.id, doc.id), eq(schema.documents.userId, session.user.id)))
-  }
-
-  return NextResponse.json({
-    id: doc.id,
-    title: extracted.state.deck.title,
-    slides: extracted.state.deck.slides,
-    themeName: extracted.state.deck.themeName,
-    meta: extracted.state.deck.meta ?? null,
-    updatedAt: doc.updatedAt,
-    version: doc.version,
-    pastLen: extracted.state.past.length,
-    futureLen: extracted.state.future.length,
-  })
-}
-
-export async function PATCH(req: Request, context: Ctx) {
-  const session = await auth()
-  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-  const { id } = await context.params
-  const body = await req.json().catch(() => null)
-
-  const title = typeof body?.title === "string" && body.title.trim() ? body.title.trim() : null
-  const themeName =
-    typeof body?.themeName === "string" && body.themeName.trim() ? body.themeName.trim() : null
-
-  if (!Array.isArray(body?.slides)) {
-    return NextResponse.json({ error: "Invalid slides payload" }, { status: 400 })
-  }
-
-  const incomingMeta = normalizeMeta(body?.meta)
-
-  const rows = await db
-    .select({
-      id: schema.documents.id,
-      title: schema.documents.title,
-      themeName: schema.documents.themeName,
-      content: schema.documents.content,
-      version: schema.documents.version,
-    })
-    .from(schema.documents)
-    .where(and(eq(schema.documents.id, id), eq(schema.documents.userId, session.user.id)))
-    .limit(1)
-
-  const doc = rows[0]
-  if (!doc) return NextResponse.json({ error: "Not found" }, { status: 404 })
-
-  const extracted = extractSlidesStateFromDoc(doc as any)
-
-  const norm = normalizeSlidesArray(body.slides)
-  const nextDeckTitle = title ?? extracted.state.deck.title
-  const nextTheme = themeName ?? extracted.state.deck.themeName
-  const nextMeta = incomingMeta !== undefined ? incomingMeta : (extracted.state.deck.meta ?? undefined)
-
-  const nextState = pushSnapshot(
-    {
-      ...extracted.state,
-      deck: {
-        ...extracted.state.deck,
-        title: nextDeckTitle,
-        themeName: nextTheme,
-        slides: norm.slides,
-        meta: nextMeta,
-      },
-    },
-    extracted.state.deck
-  )
-
-  const env = buildSlidesArtifactEnvelope({
-    docId: doc.id,
-    title: nextDeckTitle,
-    themeName: nextTheme,
-    state: nextState,
-    prevArtifact: extracted.artifact,
-    bumpVersion: true,
-    lastAction: "update",
-  })
-
-  const nextVersion = (doc.version ?? 1) + 1
-
-  await db
-    .update(schema.documents)
-    .set({
-      title: nextDeckTitle,
-      themeName: nextTheme,
-      content: env as any,
-      artifactType: "slides",
+    return NextResponse.json({
+      ...nextDeck,
       version: nextVersion,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(schema.documents.id, doc.id), eq(schema.documents.userId, session.user.id)))
-
-  return NextResponse.json({
-    id: doc.id,
-    title: nextDeckTitle,
-    slides: norm.slides,
-    themeName: nextTheme,
-    meta: nextMeta ?? null,
-    version: nextVersion,
-    pastLen: nextState.past.length,
-    futureLen: nextState.future.length,
-  })
+      pastLen: nextState.past.length,
+      futureLen: nextState.future.length,
+    }, { headers: { "x-request-id": requestId } })
+  } catch (error) {
+    if (process.env.NODE_ENV !== "production" && error instanceof ZodError) {
+      console.warn(JSON.stringify({
+        component: "document-update",
+        event: "validation_failed",
+        requestId,
+        issues: error.issues.map((issue) => ({ path: issue.path.join("."), code: issue.code })),
+      }))
+    }
+    return handleApiError(error, requestId)
+  }
 }
 
-export async function POST(req: Request, context: Ctx) {
-  const session = await auth()
-  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-  const { id } = await context.params
-  const body = await req.json().catch(() => null)
-  const action = body?.action
-
-  if (action !== "undo" && action !== "redo") {
-    return NextResponse.json({ error: "Invalid action" }, { status: 400 })
-  }
-
-  const rows = await db
-    .select({
-      id: schema.documents.id,
-      title: schema.documents.title,
-      themeName: schema.documents.themeName,
-      content: schema.documents.content,
-      version: schema.documents.version,
-    })
-    .from(schema.documents)
-    .where(and(eq(schema.documents.id, id), eq(schema.documents.userId, session.user.id)))
-    .limit(1)
-
-  const doc = rows[0]
-  if (!doc) return NextResponse.json({ error: "Not found" }, { status: 404 })
-
-  const extracted = extractSlidesStateFromDoc(doc as any)
-
-  let nextState = extracted.state
-  if (action === "undo") {
-    if (!nextState.past.length) return NextResponse.json({ error: "Nothing to undo" }, { status: 400 })
-    nextState = undoState(nextState)
-  } else {
-    if (!nextState.future.length) return NextResponse.json({ error: "Nothing to redo" }, { status: 400 })
-    nextState = redoState(nextState)
-  }
-
-  const norm = normalizeSlidesArray(nextState.deck.slides)
-  nextState = { ...nextState, deck: { ...nextState.deck, slides: norm.slides } }
-
-  const env = buildSlidesArtifactEnvelope({
-    docId: doc.id,
-    title: nextState.deck.title,
-    themeName: nextState.deck.themeName,
-    state: nextState,
-    prevArtifact: extracted.artifact,
-    bumpVersion: true,
-    lastAction: action,
-  })
-
-  const nextVersion = (doc.version ?? 1) + 1
-
-  await db
-    .update(schema.documents)
-    .set({
+export async function POST(request: Request, context: Context) {
+  const requestId = createRequestId()
+  try {
+    const session = await auth()
+    if (!session?.user?.id) {
+      return apiErrorResponse("AUTHENTICATION_REQUIRED", "Authentication required.", 401, requestId)
+    }
+    const documentId = parseDocumentId((await context.params).id)
+    const input = await parseJsonRequest(request, documentHistoryActionRequestSchema)
+    const document = await ownedDocument(documentId, session.user.id)
+    if (!document) return apiErrorResponse("NOT_FOUND", "Resource not found.", 404, requestId)
+    const extracted = extractSlidesStateFromDoc(document)
+    if (input.action === "undo" && !extracted.state.past.length) {
+      return apiErrorResponse("INVALID_REQUEST", "Nothing to undo.", 400, requestId)
+    }
+    if (input.action === "redo" && !extracted.state.future.length) {
+      return apiErrorResponse("INVALID_REQUEST", "Nothing to redo.", 400, requestId)
+    }
+    const nextState = input.action === "undo" ? undoState(extracted.state) : redoState(extracted.state)
+    const envelope = buildSlidesArtifactEnvelope({
+      docId: document.id,
       title: nextState.deck.title,
       themeName: nextState.deck.themeName,
-      content: env as any,
+      state: nextState,
+      prevArtifact: extracted.artifact,
+      bumpVersion: true,
+      lastAction: input.action,
+    })
+    const nextVersion = (document.version ?? 1) + 1
+    await db.update(schema.documents).set({
+      title: nextState.deck.title,
+      themeName: nextState.deck.themeName,
+      content: envelope,
       artifactType: "slides",
       version: nextVersion,
       updatedAt: new Date(),
-    })
-    .where(and(eq(schema.documents.id, doc.id), eq(schema.documents.userId, session.user.id)))
-
-  return NextResponse.json({
-    ok: true,
-    deck: nextState.deck,
-    version: nextVersion,
-    pastLen: nextState.past.length,
-    futureLen: nextState.future.length,
-  })
+    }).where(and(eq(schema.documents.id, document.id), eq(schema.documents.userId, session.user.id)))
+    return NextResponse.json({
+      ok: true,
+      deck: nextState.deck,
+      version: nextVersion,
+      pastLen: nextState.past.length,
+      futureLen: nextState.future.length,
+    }, { headers: { "x-request-id": requestId } })
+  } catch (error) {
+    return handleApiError(error, requestId)
+  }
 }
 
-export async function DELETE(_req: Request, context: Ctx) {
-  const session = await auth()
-  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-  const { id } = await context.params
-
-  await db
-    .delete(schema.documents)
-    .where(and(eq(schema.documents.id, id), eq(schema.documents.userId, session.user.id)))
-
-  return NextResponse.json({ ok: true })
+export async function DELETE(_request: Request, context: Context) {
+  const requestId = createRequestId()
+  try {
+    const session = await auth()
+    if (!session?.user?.id) {
+      return apiErrorResponse("AUTHENTICATION_REQUIRED", "Authentication required.", 401, requestId)
+    }
+    const documentId = parseDocumentId((await context.params).id)
+    await db.delete(schema.documents)
+      .where(and(eq(schema.documents.id, documentId), eq(schema.documents.userId, session.user.id)))
+    return NextResponse.json({ ok: true }, { headers: { "x-request-id": requestId } })
+  } catch (error) {
+    return handleApiError(error, requestId)
+  }
 }

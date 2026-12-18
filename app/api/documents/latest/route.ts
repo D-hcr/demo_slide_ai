@@ -3,10 +3,14 @@ import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { db, schema } from "@/db"
 import { desc, eq } from "drizzle-orm"
+import { apiErrorResponse, createRequestId } from "@/server/api/errors"
 
 export async function GET() {
+  const requestId = createRequestId()
   const session = await auth()
-  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  if (!session?.user?.id) {
+    return apiErrorResponse("AUTHENTICATION_REQUIRED", "Authentication required.", 401, requestId)
+  }
 
   const rows = await db
     .select()

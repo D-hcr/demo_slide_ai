@@ -1,4 +1,5 @@
 import type { Slide, SlideTheme } from "@/types/slide"
+import { PRESENTATION_HEIGHT, PRESENTATION_WIDTH } from "@/lib/presentation/canonical"
 
 type ExportTheme = SlideTheme & {
   exportBackground?: string
@@ -41,6 +42,52 @@ function cssGradient(theme: SlideTheme) {
   }
 }
 
+function cssValue(value: string | undefined, fallback = "transparent") {
+  return typeof value === "string" && value.trim() ? escapeAttr(value) : fallback
+}
+
+function canonicalElementsHtml(slide: PdfSlide, theme: SlideTheme) {
+  if (!slide.elements?.length) return ""
+  return slide.elements
+    .filter((element) => !element.hidden)
+    .sort((left, right) => left.zIndex - right.zIndex)
+    .map((element) => {
+      const style = [
+        `left:${element.x * PRESENTATION_WIDTH}px`,
+        `top:${element.y * PRESENTATION_HEIGHT}px`,
+        `width:${element.width * PRESENTATION_WIDTH}px`,
+        `height:${element.height * PRESENTATION_HEIGHT}px`,
+        `z-index:${element.zIndex}`,
+        `transform:rotate(${element.rotation}deg)`,
+        `opacity:${element.opacity}`,
+        `background:${cssValue(element.backgroundColor)}`,
+        `border-radius:${element.radius ?? 0}px`,
+        element.border ? `border:${element.border.width}px ${element.border.style} ${cssValue(element.border.color)}` : "",
+      ].filter(Boolean).join(";")
+
+      if (element.type === "shape") return `<div class="element" style="${style}"></div>`
+      if (element.type === "image") {
+        if (!element.imageUrl) return `<div class="element imageFallback" style="${style}">Görsel kullanılamıyor</div>`
+        const crop = element.crop
+        return `<div class="element imageElement" style="${style}"><img src="${escapeAttr(element.imageUrl)}" alt="${escapeAttr(element.altText ?? "")}" style="object-fit:${crop?.objectFit ?? "cover"};object-position:${(crop?.focalX ?? 0.5) * 100}% ${(crop?.focalY ?? 0.5) * 100}%;transform:scale(${crop?.zoom ?? 1})" /></div>`
+      }
+      const typography = [
+        `font-family:${escapeAttr(element.fontFamily ?? theme.bodyFont ?? "Arial")}`,
+        `font-size:${element.fontSize ?? 28}px`,
+        `font-weight:${element.fontWeight ?? 500}`,
+        `line-height:${element.lineHeight ?? 1.2}`,
+        `color:${cssValue(element.color, theme.palette.foreground)}`,
+        `text-align:${element.alignment ?? "left"}`,
+        `padding:${element.padding ?? 0}px`,
+      ].join(";")
+      if (element.type === "list") {
+        return `<ul class="element canonicalList" style="${style};${typography}">${(element.items ?? []).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`
+      }
+      return `<div class="element canonicalText" style="${style};${typography}">${escapeHtml(element.text ?? "")}</div>`
+    })
+    .join("")
+}
+
 export function buildSlidesHtml(slides: PdfSlide[], theme: ExportTheme) {
   const bg = theme.palette?.background ?? theme.exportBackground ?? "#ffffff"
   const fg = theme.palette?.foreground ?? theme.exportText ?? "#111111"
@@ -56,6 +103,12 @@ export function buildSlidesHtml(slides: PdfSlide[], theme: ExportTheme) {
 
   const slideSections = slides
     .map((s, idx) => {
+      if (s.elements?.length) {
+        const slideBackground = s.background?.color
+          ? ` style="background:${escapeAttr(s.background.color)}"`
+          : ""
+        return `<section class="slide canonicalSlide"${slideBackground}>${canonicalElementsHtml(s, theme)}</section>`
+      }
       const title = escapeHtml(s?.title ?? "")
       const bullets = Array.isArray(s?.bullets) ? s.bullets : []
       const imageUrl = typeof s?.imageUrl === "string" ? s.imageUrl : ""
@@ -165,6 +218,13 @@ export function buildSlidesHtml(slides: PdfSlide[], theme: ExportTheme) {
           color: ${fg};
           overflow: hidden;
         }
+        .canonicalSlide { padding: 0; }
+        .element { position: absolute; box-sizing: border-box; overflow: hidden; }
+        .canonicalText { white-space: pre-wrap; overflow-wrap: normal; word-break: normal; hyphens: none; }
+        .canonicalList { margin: 0; }
+        .canonicalList li { margin-bottom: 12px; overflow-wrap: normal; word-break: normal; }
+        .imageElement img { width: 100%; height: 100%; display: block; }
+        .imageFallback { display:flex; align-items:center; justify-content:center; background:linear-gradient(135deg,#e2e8f0,#dbeafe); color:#64748b; font:600 18px Arial; }
 
         .topBar {
           display:flex;

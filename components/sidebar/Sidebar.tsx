@@ -2,9 +2,11 @@
 "use client"
 
 import { signOut } from "next-auth/react"
+import type { Session } from "next-auth"
 import { usePathname, useRouter } from "next/navigation"
 import UserProfile from "./UserProfile"
 import PresentationList from "./PresentationList"
+import type { Presentation } from "./PresentationList"
 
 export default function Sidebar({
   user,
@@ -12,15 +14,19 @@ export default function Sidebar({
   activeId,
   onSelect,
   onNew,
+  newPending,
+  newError,
   onRename,
   onDelete,
   onDuplicate,
 }: {
-  user: any
-  presentations: any[]
+  user: Session["user"]
+  presentations: Presentation[]
   activeId?: string
   onSelect: (id: string) => void
   onNew: () => void
+  newPending: boolean
+  newError: string | null
   onRename: (id: string, nextTitle: string) => void
   onDelete: (id: string) => void
   onDuplicate: (id: string) => void
@@ -73,10 +79,9 @@ export default function Sidebar({
           // About/Profile'dan bir sunuma tıklayınca ana ekrana dönsün (UX pro)
           if (pathname !== "/") router.push("/")
         }}
-        onNew={() => {
-          onNew()
-          if (pathname !== "/") router.push("/")
-        }}
+        onNew={onNew}
+        newPending={newPending}
+        newError={newError}
         onRename={onRename}
         onDelete={onDelete}
         onDuplicate={(id) => {

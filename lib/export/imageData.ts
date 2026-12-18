@@ -1,5 +1,8 @@
 const DEFAULT_MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 15_000
+const DEFAULT_MIN_IMAGE_BYTES = 1_024
+const DEFAULT_MIN_IMAGE_WIDTH = 320
+const DEFAULT_MIN_IMAGE_HEIGHT = 180
 const DEFAULT_ALLOWED_HOSTS = ["image.pollinations.ai"]
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -214,6 +217,62 @@ function validateImageBytes(bytes: Uint8Array, declaredMime: string) {
   return normalizedMime
 }
 
+function imageDimensions(bytes: Uint8Array, mime: string) {
+  const buffer = Buffer.from(bytes)
+  if (mime === "image/png" && buffer.length >= 24) {
+    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) }
+  }
+  if (mime === "image/gif" && buffer.length >= 10) {
+    return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8) }
+  }
+  if (mime === "image/jpeg" && buffer.length >= 4) {
+    let offset = 2
+    while (offset + 9 < buffer.length) {
+      if (buffer[offset] !== 0xff) {
+        offset += 1
+        continue
+      }
+      const marker = buffer[offset + 1]
+      const length = buffer.readUInt16BE(offset + 2)
+      if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
+        return { width: buffer.readUInt16BE(offset + 7), height: buffer.readUInt16BE(offset + 5) }
+      }
+      if (length < 2) break
+      offset += 2 + length
+    }
+  }
+  if (mime === "image/webp" && buffer.length >= 30 && buffer.toString("ascii", 12, 16) === "VP8X") {
+    const width = 1 + buffer[24] + (buffer[25] << 8) + (buffer[26] << 16)
+    const height = 1 + buffer[27] + (buffer[28] << 8) + (buffer[29] << 16)
+    return { width, height }
+  }
+  return null
+}
+
+export function inspectVerifiedImageDataUri(input: string, options: {
+  minBytes?: number
+  minWidth?: number
+  minHeight?: number
+} = {}) {
+  const match = input.match(/^data:([^;,]+);base64,(.+)$/)
+  if (!match) throw new ImageSecurityError("INVALID_DATA_URI", "Image data URI is malformed")
+  const mimeType = match[1].toLowerCase()
+  const bytes = Buffer.from(match[2], "base64")
+  validateImageBytes(bytes, mimeType)
+  if (bytes.byteLength < (options.minBytes ?? DEFAULT_MIN_IMAGE_BYTES)) {
+    throw new ImageSecurityError("IMAGE_TOO_SMALL", "Image response is too small")
+  }
+  const dimensions = imageDimensions(bytes, mimeType)
+  if (!dimensions) throw new ImageSecurityError("IMAGE_DIMENSIONS_INVALID", "Image dimensions could not be read")
+  if (
+    dimensions.width < (options.minWidth ?? DEFAULT_MIN_IMAGE_WIDTH)
+    || dimensions.height < (options.minHeight ?? DEFAULT_MIN_IMAGE_HEIGHT)
+  ) {
+    throw new ImageSecurityError("IMAGE_DIMENSIONS_TOO_SMALL", "Image dimensions are below the minimum")
+  }
+  return { mimeType, byteLength: bytes.byteLength, ...dimensions }
+}
+
 function decodeDataUri(input: string, maxBytes: number) {
   const match = input.match(/^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/)
   if (!match) throw new ImageSecurityError("INVALID_DATA_URI", "Image data URI is malformed")
@@ -296,6 +355,11 @@ export async function fetchImageAsDataUri(input: string, options: SecureImageFet
   } finally {
     clearTimeout(timer)
   }
+}
+
+export async function fetchVerifiedImage(input: string, options: SecureImageFetchOptions = {}) {
+  const dataUri = await fetchImageAsDataUri(input, options)
+  return { dataUri, ...inspectVerifiedImageDataUri(dataUri) }
 }
 
 export async function toDataUri(input: string, options: SecureImageFetchOptions = {}) {

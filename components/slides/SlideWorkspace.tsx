@@ -1,7 +1,7 @@
 // /home/hacer/Desktop/slied_project/slide-ai/components/slides/SlideWorkspace.tsx
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { SlideDeck, Slide, DeckMeta } from "@/types/slide"
 
 import { SlideList } from "./SlideList"
@@ -10,11 +10,16 @@ import SlideToolbar from "./SlideToolbar"
 import ActiveSlideView from "./ActiveSlideView"
 
 import { slideThemes, getThemeByName } from "@/lib/slideThemes"
+import { readApiError } from "@/lib/api/clientError"
+import { buildDocumentUpdatePayload, canonicalizeSlide } from "@/lib/presentation/canonical"
 
-function normalizeMeta(meta: any): DeckMeta {
-  const topic = typeof meta?.topic === "string" ? meta.topic : ""
-  const audience = typeof meta?.audience === "string" ? meta.audience : ""
-  const tone = typeof meta?.tone === "string" ? meta.tone : ""
+function normalizeMeta(meta: unknown): DeckMeta {
+  const record = typeof meta === "object" && meta !== null
+    ? meta as Record<string, unknown>
+    : {}
+  const topic = typeof record.topic === "string" ? record.topic : ""
+  const audience = typeof record.audience === "string" ? record.audience : ""
+  const tone = typeof record.tone === "string" ? record.tone : ""
   return { topic, audience, tone }
 }
 
@@ -33,15 +38,7 @@ async function downloadFile(args: {
 
   // API bazen JSON error döndürüyor olabilir
   if (!res.ok) {
-    const ct = res.headers.get("content-type") || ""
-    if (ct.includes("application/json")) {
-      const j = await res.json().catch(() => null)
-      console.error("Export error:", j)
-      throw new Error(j?.error || "Export failed")
-    }
-    const txt = await res.text().catch(() => "")
-    console.error("Export error:", txt)
-    throw new Error("Export failed")
+    throw new Error(await readApiError(res, "Export failed"))
   }
 
   const blob = await res.blob()
@@ -75,10 +72,17 @@ export default function SlideWorkspace({
   const [localDeck, setLocalDeck] = useState<SlideDeck | null>(null)
 
   const [activeId, setActiveId] = useState<string | null>(null)
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null)
   const [activeTheme, setActiveTheme] = useState(slideThemes[0])
+  const [currentVersion, setCurrentVersion] = useState(() => Number(deckVersion) || 1)
 
   const [isDirty, setIsDirty] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [hasConflict, setHasConflict] = useState(false)
+  const editRevision = useRef(0)
+  const saveInFlightRef = useRef<Promise<boolean> | null>(null)
+  const latestServerDeckRef = useRef<SlideDeck | null>(deck)
 
   // ✅ UNDO/REDO
   const isRestoringRef = useRef(false)
@@ -92,7 +96,7 @@ export default function SlideWorkspace({
   const [isExportingPdf, setIsExportingPdf] = useState(false)
   const [isExportingPptx, setIsExportingPptx] = useState(false)
 
-  async function refreshStacks() {
+  const refreshStacks = useCallback(async () => {
     if (!deckId) return
     try {
       const res = await fetch(`/api/documents/${deckId}`, { cache: "no-store" })
@@ -103,33 +107,99 @@ export default function SlideWorkspace({
     } catch {
       // ignore
     }
-  }
+  }, [deckId])
+
+  const saveDeck = useCallback(async (): Promise<boolean> => {
+    if (saveInFlightRef.current) return saveInFlightRef.current
+    if (!localDeck || !deckId) return false
+    const operation = (async () => {
+      const revisionAtStart = editRevision.current
+      let payload: ReturnType<typeof buildDocumentUpdatePayload>
+      try {
+        payload = buildDocumentUpdatePayload(localDeck, currentVersion)
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : "Sunum doğrulanamadı.")
+        return false
+      }
+      setIsSaving(true)
+      setSaveError(null)
+      setHasConflict(false)
+      try {
+        const res = await fetch(`/api/documents/${deckId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+        if (!res.ok) {
+          const message = await readApiError(res, "Sunum kaydedilemedi.")
+          setSaveError(message)
+          setHasConflict(res.status === 409)
+          return false
+        }
+        const data = await res.json() as SlideDeck & {
+          version: number
+          pastLen: number
+          futureLen: number
+        }
+        latestServerDeckRef.current = data
+        setCurrentVersion(data.version)
+        setPastLen(typeof data.pastLen === "number" ? data.pastLen : pastLen)
+        setFutureLen(typeof data.futureLen === "number" ? data.futureLen : futureLen)
+        if (editRevision.current === revisionAtStart) {
+          setLocalDeck(data)
+          setIsDirty(false)
+        }
+        onSaved?.()
+        return true
+      } catch {
+        setSaveError("Sunum kaydedilemedi. Bağlantınızı kontrol edip yeniden deneyin.")
+        return false
+      } finally {
+        setIsSaving(false)
+      }
+    })()
+    saveInFlightRef.current = operation
+    try {
+      return await operation
+    } finally {
+      if (saveInFlightRef.current === operation) saveInFlightRef.current = null
+    }
+  }, [currentVersion, deckId, futureLen, localDeck, onSaved, pastLen])
 
   useEffect(() => {
-    if (!deck) {
-      setLocalDeck(null)
-      setActiveId(null)
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      const nextDeck = deck
+      if (!nextDeck) {
+        setLocalDeck(null)
+        setActiveId(null)
+        setSelectedElementId(null)
+        setIsDirty(false)
+        setPastLen(0)
+        setFutureLen(0)
+        return
+      }
+      const slides: Slide[] = Array.isArray(nextDeck.slides) ? nextDeck.slides : []
+      setLocalDeck({
+        ...nextDeck,
+        meta: normalizeMeta(nextDeck.meta),
+        slides: slides.map((slide) => ({ ...slide })),
+      })
+      latestServerDeckRef.current = nextDeck
+      setActiveId(slides[0]?.id ?? null)
+      setSelectedElementId(null)
+      setActiveTheme(getThemeByName(nextDeck.themeName))
+      setCurrentVersion(Number(deckVersion) || 1)
       setIsDirty(false)
-      setPastLen(0)
-      setFutureLen(0)
-      return
-    }
-
-    const slides: Slide[] = Array.isArray(deck.slides) ? deck.slides : []
-
-    setLocalDeck({
-      ...deck,
-      meta: normalizeMeta(deck.meta),
-      slides: slides.map((s) => ({ ...s })),
+      setSaveError(null)
+      setHasConflict(false)
+      void refreshStacks()
     })
-
-    setActiveId(slides[0]?.id ?? null)
-    setActiveTheme(getThemeByName(deck.themeName))
-    setIsDirty(false)
-
-    refreshStacks()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deckId, deckVersion])
+    return () => {
+      cancelled = true
+    }
+  }, [deck, deckId, deckVersion, refreshStacks])
 
   useEffect(() => {
     if (!localDeck || !isDirty || !deckId || isRestoringRef.current) return
@@ -137,19 +207,22 @@ export default function SlideWorkspace({
     if (saveTimeout.current) clearTimeout(saveTimeout.current)
 
     saveTimeout.current = setTimeout(async () => {
-      try {
-        setIsSaving(true)
-        const ok = await saveDeck()
-        if (ok) setIsDirty(false)
-      } finally {
-        setIsSaving(false)
-      }
+      await saveDeck()
     }, 700)
 
     return () => {
       if (saveTimeout.current) clearTimeout(saveTimeout.current)
     }
-  }, [localDeck, isDirty, deckId])
+  }, [localDeck, isDirty, deckId, saveDeck])
+
+  useEffect(() => {
+    const warnOnUnload = (event: BeforeUnloadEvent) => {
+      if (!isDirty) return
+      event.preventDefault()
+    }
+    window.addEventListener("beforeunload", warnOnUnload)
+    return () => window.removeEventListener("beforeunload", warnOnUnload)
+  }, [isDirty])
 
   if (!localDeck) {
     return <div className="m-auto text-zinc-500">Sunum yükleniyor…</div>
@@ -174,7 +247,10 @@ export default function SlideWorkspace({
     setLocalDeck((prev) =>
       prev ? { ...prev, slides: prev.slides.map((s) => (s.id === updated.id ? { ...updated } : s)) } : prev
     )
-    if (!opts?.silent) setIsDirty(true)
+    if (!opts?.silent) {
+      editRevision.current += 1
+      setIsDirty(true)
+    }
   }
 
   function updateMeta(patch: Partial<DeckMeta>) {
@@ -189,15 +265,50 @@ export default function SlideWorkspace({
           }
         : prev
     )
+    editRevision.current += 1
     setIsDirty(true)
   }
 
   function addSlide() {
-    const id = crypto.randomUUID()
-    const slide: Slide = { id, title: "Yeni Slide", bullets: ["Yeni madde"], imagePrompt: "" }
+    const id = `client-new-${crypto.randomUUID()}`
+    const slide = canonicalizeSlide({
+      id,
+      type: "content",
+      title: "Yeni Slayt",
+      bullets: ["Yeni madde"],
+      imagePrompt: "",
+      layout: "text-image",
+    })
 
     setLocalDeck((prev) => (prev ? { ...prev, slides: [...prev.slides, slide] } : prev))
     setActiveId(id)
+    setSelectedElementId(null)
+    editRevision.current += 1
+    setIsDirty(true)
+  }
+
+  function duplicateSlide() {
+    if (!activeSlide) return
+    const id = `client-new-${crypto.randomUUID()}`
+    const duplicate = canonicalizeSlide({
+      ...structuredClone(activeSlide),
+      id,
+      title: `${activeSlide.title} — Kopya`,
+      elements: (activeSlide.elements ?? []).map((element) => ({
+        ...element,
+        id: `client-new-${crypto.randomUUID()}`,
+      })),
+    })
+    setLocalDeck((previous) => {
+      if (!previous) return previous
+      const index = previous.slides.findIndex((slide) => slide.id === activeSlide.id)
+      const slides = [...previous.slides]
+      slides.splice(index + 1, 0, duplicate)
+      return { ...previous, slides }
+    })
+    setActiveId(id)
+    setSelectedElementId(null)
+    editRevision.current += 1
     setIsDirty(true)
   }
 
@@ -206,8 +317,10 @@ export default function SlideWorkspace({
       if (!prev || prev.slides.length === 1) return prev
       const slides = prev.slides.filter((s) => s.id !== activeId)
       setActiveId(slides[0]?.id ?? null)
+      setSelectedElementId(null)
       return { ...prev, slides }
     })
+    editRevision.current += 1
     setIsDirty(true)
   }
 
@@ -221,50 +334,54 @@ export default function SlideWorkspace({
       ;[slides[i], slides[j]] = [slides[j], slides[i]]
       return { ...prev, slides }
     })
+    editRevision.current += 1
     setIsDirty(true)
   }
 
-  async function saveDeck(): Promise<boolean> {
-    if (!localDeck || !deckId) return false
-
-    const res = await fetch(`/api/documents/${deckId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: localDeck.title,
-        slides: localDeck.slides,
-        themeName: localDeck.themeName,
-        meta: localDeck.meta ?? {},
-      }),
-    })
-
-    if (!res.ok) return false
-
-    try {
-      const data = await res.json()
-      setPastLen(typeof data?.pastLen === "number" ? data.pastLen : pastLen)
-      setFutureLen(typeof data?.futureLen === "number" ? data.futureLen : futureLen)
-    } catch {
-      // ignore
-    }
-
-    onSaved?.()
-    return true
-  }
-
   async function regenerate(mode: "text" | "imagePrompt") {
-    if (!activeSlide || !deckId) return
-
-    const res = await fetch("/api/slides/regenerate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ documentId: deckId, slideId: activeSlide.id, mode }),
-    })
-    if (!res.ok) return
-
-    const data = await res.json()
-    updateSlide(data.slide, { silent: true })
-    await refreshStacks()
+    if (!activeSlide || !deckId || !localDeck) return
+    const activeIndex = localDeck.slides.findIndex((slide) => slide.id === activeSlide.id)
+    if (isDirty && !await saveDeck()) return
+    const persistedSlideId = latestServerDeckRef.current?.slides[activeIndex]?.id ?? activeSlide.id
+    const revisionAtStart = editRevision.current
+    try {
+      setSaveError(null)
+      const res = await fetch("/api/slides/regenerate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ documentId: deckId, slideId: persistedSlideId, mode }),
+      })
+      if (!res.ok) {
+        setHasConflict(res.status === 409)
+        setSaveError(await readApiError(res, "Slayt yenilenemedi."))
+        return
+      }
+      const data = await res.json() as {
+        slide: Slide
+        version: number
+        pastLen: number
+        futureLen: number
+      }
+      if (editRevision.current !== revisionAtStart) {
+        setHasConflict(true)
+        setSaveError("AI yenileme sırasında yerel değişiklik yapıldı. Veri kaybını önlemek için en güncel sürümü yükleyin.")
+        return
+      }
+      updateSlide(data.slide, { silent: true })
+      if (latestServerDeckRef.current) {
+        latestServerDeckRef.current = {
+          ...latestServerDeckRef.current,
+          slides: latestServerDeckRef.current.slides.map((slide) => slide.id === data.slide.id ? data.slide : slide),
+        }
+      }
+      setCurrentVersion(data.version)
+      setPastLen(data.pastLen)
+      setFutureLen(data.futureLen)
+      setIsDirty(false)
+      onSaved?.()
+    } catch {
+      setSaveError("Slayt yenilenemedi. Bağlantınızı kontrol edip yeniden deneyin.")
+    }
   }
 
   async function undo() {
@@ -291,6 +408,7 @@ export default function SlideWorkspace({
         const stillExists = nextDeck.slides.some((s) => s.id === activeId)
         setActiveId(stillExists ? activeId : nextDeck.slides[0]?.id ?? null)
         setActiveTheme(getThemeByName(nextDeck.themeName))
+        setCurrentVersion(typeof data?.version === "number" ? data.version : currentVersion)
         setIsDirty(false)
       }
 
@@ -326,6 +444,7 @@ export default function SlideWorkspace({
         const stillExists = nextDeck.slides.some((s) => s.id === activeId)
         setActiveId(stillExists ? activeId : nextDeck.slides[0]?.id ?? null)
         setActiveTheme(getThemeByName(nextDeck.themeName))
+        setCurrentVersion(typeof data?.version === "number" ? data.version : currentVersion)
         setIsDirty(false)
       }
 
@@ -343,7 +462,7 @@ export default function SlideWorkspace({
       setIsExportingPdf(true)
 
       if (isDirty) {
-        await saveDeck()
+        if (!await saveDeck()) throw new Error("Sunum kaydedilemedi; dışa aktarma durduruldu.")
         await refreshStacks()
       }
 
@@ -366,7 +485,7 @@ export default function SlideWorkspace({
     try {
       setIsExportingPptx(true)
       if (isDirty) {
-        await saveDeck()
+        if (!await saveDeck()) throw new Error("Sunum kaydedilemedi; dışa aktarma durduruldu.")
         await refreshStacks()
       }
 
@@ -390,6 +509,7 @@ export default function SlideWorkspace({
     <div className="flex h-full w-full flex-col bg-zinc-900">
       <SlideToolbar
         onAdd={addSlide}
+        onDuplicate={duplicateSlide}
         onDelete={deleteSlide}
         onMoveUp={() => moveSlide("up")}
         onMoveDown={() => moveSlide("down")}
@@ -411,6 +531,17 @@ export default function SlideWorkspace({
         deckId={deckId}
       />
 
+      <div className="flex min-h-8 items-center gap-3 border-b border-zinc-800 px-4 py-2 text-xs">
+        <span className={saveError ? "text-red-300" : isDirty ? "text-amber-300" : "text-emerald-300"}>
+          {saveError ?? (isSaving ? "Kaydediliyor…" : isDirty ? "Kaydedilmemiş değişiklikler" : "Tüm değişiklikler kaydedildi")}
+        </span>
+        {hasConflict ? (
+          <button className="rounded bg-amber-500 px-3 py-1 font-semibold text-black" onClick={() => location.reload()}>
+            En güncel sürümü yükle
+          </button>
+        ) : null}
+      </div>
+
       {/* ✅ META + THEME BAR */}
       <div className="px-4 py-3 border-b border-zinc-800 space-y-2">
         <div className="flex items-center gap-3">
@@ -422,6 +553,7 @@ export default function SlideWorkspace({
               const theme = getThemeByName(e.target.value)
               setActiveTheme(theme)
               setLocalDeck((prev) => (prev ? { ...prev, themeName: theme.name } : prev))
+              editRevision.current += 1
               setIsDirty(true)
             }}
           >
@@ -472,6 +604,7 @@ export default function SlideWorkspace({
           onSelect={setActiveId}
           onReorder={(slides) => {
             setLocalDeck((prev) => (prev ? { ...prev, slides } : prev))
+            editRevision.current += 1
             setIsDirty(true)
           }}
         />
@@ -479,7 +612,13 @@ export default function SlideWorkspace({
         <div className="flex flex-1 flex-col items-center overflow-auto bg-zinc-800">
           <div className="my-10 aspect-video w-full max-w-5xl rounded-xl bg-white shadow-2xl">
             {activeSlide ? (
-              <ActiveSlideView slide={activeSlide} theme={activeTheme} onChange={updateSlide} />
+              <ActiveSlideView
+                slide={activeSlide}
+                theme={activeTheme}
+                selectedElementId={selectedElementId}
+                onSelectElement={setSelectedElementId}
+                onChange={updateSlide}
+              />
             ) : (
               <div className="flex h-full items-center justify-center text-zinc-400">Slide seçilmedi</div>
             )}
@@ -487,7 +626,14 @@ export default function SlideWorkspace({
 
           <div className="w-full max-w-5xl px-6 pb-10">
             {activeSlide ? (
-              <ActiveSlideEditor slide={activeSlide} documentId={deckId} onChange={updateSlide} />
+              <ActiveSlideEditor
+                slide={activeSlide}
+                selectedElementId={selectedElementId}
+                onSelectElement={setSelectedElementId}
+                onChange={updateSlide}
+                onRegenerateText={() => regenerate("text")}
+                onRegenerateImagePrompt={() => regenerate("imagePrompt")}
+              />
             ) : null}
           </div>
         </div>

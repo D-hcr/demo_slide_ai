@@ -3,11 +3,13 @@ import { auth } from "@/lib/auth"
 import { db, schema } from "@/db"
 import { and, eq } from "drizzle-orm"
 import { getThemeByName } from "@/lib/slideThemes"
-import { extractSlidesFromContent, getExportDebugInfo } from "@/lib/export/slidesExtract"
+import { extractSlidesFromContent } from "@/lib/export/slidesExtract"
 import { buildSlidesHtml } from "@/lib/export/pdfTemplate"
 import { toDataUri } from "@/lib/export/imageData"
 import { renderPdfViaWorker } from "@/lib/export/pdfClient"
 import { resolvePdfRendererTarget } from "@/lib/export/pdfRuntime"
+import { apiErrorResponse, createRequestId } from "@/server/api/errors"
+import { documentIdSchema } from "@/server/validation/schemas"
 
 export const maxDuration = 120
 export const dynamic = "force-dynamic"
@@ -40,12 +42,15 @@ function safeJson(raw: unknown): JsonRecord | null {
 }
 
 export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
+  const requestId = createRequestId()
   const session = await auth()
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    return apiErrorResponse("AUTHENTICATION_REQUIRED", "Authentication required.", 401, requestId)
   }
 
-  const { id } = await context.params
+  const parsedId = documentIdSchema.safeParse((await context.params).id)
+  if (!parsedId.success) return apiErrorResponse("INVALID_REQUEST", "Invalid document ID.", 400, requestId)
+  const id = parsedId.data
 
   const rows = await db
     .select({
@@ -60,16 +65,17 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
     .limit(1)
 
   const doc = rows[0]
-  if (!doc) return NextResponse.json({ error: "Not found" }, { status: 404 })
+  if (!doc) return apiErrorResponse("NOT_FOUND", "Resource not found.", 404, requestId)
 
   const rawContent = doc.content
   const slides = extractSlidesFromContent(rawContent)
 
   if (!slides.length) {
-    const isDev = process.env.NODE_ENV !== "production"
-    return NextResponse.json(
-      isDev ? { error: "No slides to export", debug: getExportDebugInfo(rawContent) } : { error: "No slides to export" },
-      { status: 400 }
+    return apiErrorResponse(
+      "INVALID_REQUEST",
+      "No slides to export.",
+      400,
+      requestId
     )
   }
 
@@ -101,9 +107,14 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
   const slidesWithImages = await Promise.all(
     slides.map(async (s) => {
       const url = typeof s.imageUrl === "string" ? s.imageUrl : ""
-      if (!url) return s
-      const data = await toDataUri(url, { timeoutMs: 25_000 })
-      return { ...s, imageUrl: data }
+      const data = url ? await toDataUri(url, { timeoutMs: 25_000 }) : ""
+      const elements = await Promise.all((s.elements ?? []).map(async (element) => ({
+        ...element,
+        ...(element.type === "image" && element.imageUrl
+          ? { imageUrl: await toDataUri(element.imageUrl, { timeoutMs: 25_000 }) }
+          : {}),
+      })))
+      return { ...s, ...(data ? { imageUrl: data } : {}), elements }
     })
   )
 
@@ -115,7 +126,7 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
     const target = await resolvePdfRendererTarget()
     pdfBuffer = await renderPdfViaWorker({ target, html })
   } catch {
-    return NextResponse.json({ error: "PDF export is temporarily unavailable" }, { status: 503 })
+    return apiErrorResponse("SERVICE_UNAVAILABLE", "PDF export is temporarily unavailable.", 503, requestId)
   }
 
   const filename = encodeURIComponent(safeFilename(doc.title) + ".pdf")

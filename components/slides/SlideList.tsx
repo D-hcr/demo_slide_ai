@@ -2,8 +2,9 @@
 
 import type { Slide } from "@/types/slide"
 import { getThemeByName } from "@/lib/slideThemes"
+import SlideCanvas from "./SlideCanvas"
 
-import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from "@dnd-kit/core"
+import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
 import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 
@@ -13,30 +14,6 @@ interface Props {
   onSelect: (id: string) => void
   onReorder?: (slides: Slide[]) => void
   themeName?: string
-}
-
-function buildThumbBg(theme: ReturnType<typeof getThemeByName>): React.CSSProperties {
-  const g = theme.gradient
-  if (g?.enabled) {
-    const dir =
-      g.direction === "top-bottom"
-        ? "to bottom"
-        : g.direction === "bottom-top"
-          ? "to top"
-          : g.direction === "left-right"
-            ? "to right"
-            : "to left"
-
-    return {
-      backgroundImage: `linear-gradient(${dir}, ${g.from}, ${g.to})`,
-      color: theme.palette.foreground,
-    }
-  }
-
-  return {
-    backgroundColor: theme.palette.background,
-    color: theme.palette.foreground,
-  }
 }
 
 function SortableSlideItem({
@@ -91,26 +68,7 @@ function SortableSlideItem({
         </div>
       </div>
 
-      <div
-        className="aspect-[16/9] rounded-lg overflow-hidden shadow-sm"
-        style={buildThumbBg(theme)}
-      >
-        <div className="p-2">
-          <div className="h-[6px] w-10 rounded-full mb-2" style={{ background: theme.palette.accent }} />
-          <div className="text-[11px] font-extrabold truncate">{slide.title || "Başlıksız"}</div>
-
-          <ul className="mt-2 space-y-[2px]">
-            {(slide.bullets ?? []).slice(0, 2).map((b, i) => (
-              <li key={i} className="text-[10px] truncate opacity-80">
-                • {b}
-              </li>
-            ))}
-            {(slide.bullets ?? []).length === 0 ? (
-              <li className="text-[10px] opacity-50">• (madde yok)</li>
-            ) : null}
-          </ul>
-        </div>
-      </div>
+      <SlideCanvas slide={slide} theme={theme} className="rounded-lg shadow-sm" />
     </button>
   )
 }
@@ -118,7 +76,7 @@ function SortableSlideItem({
 export function SlideList({ slides, activeId, onSelect, onReorder, themeName }: Props) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
 
-  function handleDragEnd(event: any) {
+  function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event
     if (!over || active.id === over.id) return
 

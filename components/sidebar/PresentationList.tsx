@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 
-type Presentation = {
+export type Presentation = {
   id: string;
   title: string;
   updatedAt: string;
@@ -13,6 +13,8 @@ export default function PresentationList({
   activeId,
   onSelect,
   onNew,
+  newPending,
+  newError,
   onRename,
   onDelete,
   onDuplicate,
@@ -21,6 +23,8 @@ export default function PresentationList({
   activeId?: string;
   onSelect: (id: string) => void;
   onNew: () => void;
+  newPending: boolean;
+  newError: string | null;
   onRename: (id: string, nextTitle: string) => void;
   onDelete: (id: string) => void;
   onDuplicate: (id: string) => void;
@@ -57,11 +61,16 @@ export default function PresentationList({
       {/* NEW BUTTON */}
       <div className="p-4 space-y-3">
         <button
+          type="button"
           onClick={onNew}
-          className="w-full rounded-lg bg-blue-600 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          disabled={newPending}
+          aria-busy={newPending}
+          className="w-full rounded-lg bg-blue-600 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          + New presentation
+          {newPending ? "Creating…" : "+ New presentation"}
         </button>
+
+        {newError ? <p role="alert" className="text-xs text-red-400">{newError}</p> : null}
 
         {/* SEARCH */}
         <input
