@@ -19,12 +19,12 @@ export default function ChatMessage({
     >
       <div
         className={`
-          max-w-[75%] rounded-2xl px-4 py-3 text-sm leading-relaxed
+          max-w-[85%] whitespace-pre-line break-words rounded-2xl px-4 py-3 text-sm leading-relaxed
           ${isUser
-            ? "bg-blue-600 text-white rounded-br-none"
+            ? "bg-accent text-on-accent rounded-br-none"
             : role === "system"
-            ? "bg-zinc-800 text-zinc-300 italic"
-            : "bg-zinc-900 text-zinc-100 rounded-bl-none"}
+            ? "border border-accent/40 bg-accent-soft text-accent-ink italic"
+            : "border border-line bg-subtle text-ink rounded-bl-none"}
         `}
       >
         {content}

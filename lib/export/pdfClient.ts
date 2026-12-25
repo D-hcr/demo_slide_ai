@@ -95,3 +95,16 @@ export async function renderPdfViaWorker(args: {
     clearTimeout(timer)
   }
 }
+
+/** Readiness probe. It renders nothing and reports only whether rendering can work. */
+export async function checkPdfRenderer(target: PdfRendererTarget, timeoutMs = 3_000) {
+  const init: RequestInit = { method: "GET", cache: "no-store", signal: AbortSignal.timeout(timeoutMs) }
+  try {
+    const response = target.kind === "service-binding"
+      ? await target.binding.fetch("https://pdf-renderer.internal/health", init)
+      : await fetch(new URL("/health", target.url), init)
+    return response.ok
+  } catch {
+    return false
+  }
+}

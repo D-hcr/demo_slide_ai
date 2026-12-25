@@ -31,7 +31,8 @@ export type SecureImageFetchOptions = {
 export class ImageSecurityError extends Error {
   constructor(
     public readonly code: string,
-    message: string
+    message: string,
+    public readonly upstreamStatus?: number,
   ) {
     super(message)
     this.name = "ImageSecurityError"
@@ -337,10 +338,12 @@ export async function fetchImageAsDataUri(input: string, options: SecureImageFet
       headers: { Accept: "image/png,image/jpeg,image/gif,image/webp,image/avif" },
     })
     if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined)
       throw new ImageSecurityError("REDIRECT_REJECTED", "Image redirects are not allowed")
     }
     if (!response.ok) {
-      throw new ImageSecurityError("IMAGE_FETCH_FAILED", `Image server returned ${response.status}`)
+      await response.body?.cancel().catch(() => undefined)
+      throw new ImageSecurityError("IMAGE_FETCH_FAILED", "Image server returned an error", response.status)
     }
 
     const declaredMime = response.headers.get("content-type") ?? ""
@@ -350,6 +353,9 @@ export async function fetchImageAsDataUri(input: string, options: SecureImageFet
   } catch (error) {
     if (controller.signal.aborted) {
       throw new ImageSecurityError("IMAGE_TIMEOUT", "Image download timed out")
+    }
+    if (error instanceof TypeError) {
+      throw new ImageSecurityError("IMAGE_NETWORK_ERROR", "Image server could not be reached")
     }
     throw error
   } finally {

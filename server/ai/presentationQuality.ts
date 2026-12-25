@@ -26,11 +26,25 @@ function duplicateIndexes(values: string[]) {
   return [...duplicates]
 }
 
-export function analyzePresentationQuality(deck: GeneratedDeck): PresentationQualityIssue[] {
+const GENERIC_FILLER = /(temel mesajı netleştir|öne çıkan bilgi|uygulanabilir çıkarım|düşünme noktası|içerik akışını|buraya (yazın|ekleyin)|lorem ipsum|bu bölümde .{0,60}(ele alınacak|incelenecek)|hakkında genel bilgi)/i
+
+export function isGenericFiller(bullet: string) {
+  return GENERIC_FILLER.test(bullet)
+}
+
+/** Drops filler sentences where enough real bullets remain. */
+export function removeGenericFiller<T extends { bullets: string[] }>(slide: T): T {
+  const bullets = slide.bullets.filter((bullet) => !isGenericFiller(bullet))
+  return bullets.length >= 2 && bullets.length < slide.bullets.length ? { ...slide, bullets } : slide
+}
+
+export function analyzePresentationQuality(deck: GeneratedDeck, expectedCount?: number): PresentationQualityIssue[] {
   const issues: PresentationQualityIssue[] = []
   const indexes = deck.slides.map((_, index) => index)
-  if (deck.slides.length < 8 || deck.slides.length > 10) {
-    issues.push({ code: "SLIDE_COUNT", message: "Presentation must contain 8–10 slides.", slideIndexes: indexes })
+  const [minimum, maximum] = expectedCount ? [expectedCount, expectedCount] : [8, 10]
+  if (deck.slides.length < minimum || deck.slides.length > maximum) {
+    const range = minimum === maximum ? String(minimum) : `${minimum}–${maximum}`
+    issues.push({ code: "SLIDE_COUNT", message: `Presentation must contain ${range} slides.`, slideIndexes: indexes })
   }
 
   const duplicateTitles = duplicateIndexes(deck.slides.map((slide) => slide.title))
@@ -50,6 +64,11 @@ export function analyzePresentationQuality(deck: GeneratedDeck): PresentationQua
   })
   if (weakContent.length) {
     issues.push({ code: "CONTENT_TOO_THIN", message: "Content slides need meaningful detail.", slideIndexes: weakContent })
+  }
+
+  const filler = deck.slides.flatMap((slide, index) => slide.bullets.some(isGenericFiller) ? [index] : [])
+  if (filler.length) {
+    issues.push({ code: "GENERIC_FILLER", message: "Replace generic placeholder sentences with concrete, topic-specific facts.", slideIndexes: filler })
   }
 
   const overflowRisk = deck.slides.flatMap((slide, index) => {

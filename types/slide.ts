@@ -7,9 +7,15 @@ import type {
   SlideTheme,
   PresentationElement,
   PresentationPlan,
+  CustomTheme,
+  CustomThemeInput,
+  ThemeFont,
 } from "@/server/validation/schemas"
 
 export type {
+  CustomTheme,
+  CustomThemeInput,
+  ThemeFont,
   DeckMeta,
   Slide,
   SlideDeck,
@@ -31,6 +37,7 @@ export interface SlideDeckResponse {
   slides?: Slide[]
   content?: unknown
   themeName?: string
+  customTheme?: CustomTheme
   meta?: DeckMeta
   pastLen?: number
   futureLen?: number
@@ -48,6 +55,8 @@ export type ArtifactMeta = {
   status?: ArtifactStatus
   error?: string | null
   lastAction?: "create" | "update" | "regenerate" | "manual-edit" | "export" | "undo" | "redo" | null
+  lastCommandId?: string
+  recentCommandIds?: string[]
 }
 
 export type SlidesArtifactState = SlidesArtifact["state"]

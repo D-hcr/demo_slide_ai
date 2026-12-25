@@ -3,18 +3,34 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { PresentationElement, Slide, SlideTheme } from "@/types/slide"
 import { PRESENTATION_HEIGHT, PRESENTATION_WIDTH } from "@/lib/presentation/canonical"
+import { borderCss, resolveSlideVisuals, type ResolvedElement } from "@/lib/presentation/theming"
 import { SlideImage } from "./SlideImage"
+import ImageRefreshControl from "./ImageRefreshControl"
+import ImageTools from "./ImageTools"
+import { createPortal } from "react-dom"
+import { inlineEditValue, isInlineEditable, isMultilineElement } from "@/lib/presentation/slideEdits"
 
 type Props = {
   slide: Slide
   theme: SlideTheme
   interactive?: boolean
-  selectedElementId?: string | null
-  onSelectElement?: (id: string | null) => void
-  onElementChange?: (element: PresentationElement) => void
-  onElementDelete?: (id: string) => void
+  /** The last entry is the primary selection. */
+  selectedIds?: readonly string[]
+  /** `additive` (Shift or Ctrl click) adds to or removes from the selection. */
+  onSelectElement?: (id: string | null, additive?: boolean) => void
+  onElementsChange?: (elements: PresentationElement[]) => void
+  onElementsDelete?: (ids: string[]) => void
+  onImageCrop?: (elementId: string, crop: NonNullable<PresentationElement["crop"]>) => void
+  /** Where the picture tools are drawn; without it they float over the picture. */
+  toolsHost?: HTMLElement | null
   onImageGenerated?: (elementId: string, imageUrl: string) => void
+  onImageRemoved?: (elementId: string) => void
+  onImageFallback?: (elementId: string) => void
+  /** Text typed directly on the slide (double-click). */
+  onTextCommit?: (elementId: string, value: string) => void
   enableImageGeneration?: boolean
+  showGrid?: boolean
+  snapToGrid?: boolean
   className?: string
 }
 
@@ -22,132 +38,238 @@ function clamp(value: number, minimum: number, maximum: number) {
   return Math.min(maximum, Math.max(minimum, value))
 }
 
-function background(theme: SlideTheme, slide: Slide): React.CSSProperties {
-  if (slide.background?.color) return { background: slide.background.color }
-  const gradient = theme.gradient
-  if (gradient?.enabled) {
-    const direction = {
-      "top-bottom": "to bottom",
-      "bottom-top": "to top",
-      "left-right": "to right",
-      "right-left": "to left",
-    }[gradient.direction]
-    return { background: `linear-gradient(${direction}, ${gradient.from}, ${gradient.to})` }
-  }
-  return { background: theme.palette.background }
+function isTypingTarget(target: EventTarget | null) {
+  return target instanceof HTMLElement
+    && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
 }
 
-function FittedText({ element, theme }: { element: PresentationElement; theme: SlideTheme }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const minimum = theme.minimumFontSize ?? 18
-  const target = Math.max(element.fontSize ?? 32, minimum)
+/** Starts from the themed size and shrinks only if the real font needs it, never below the minimum. */
+function FittedText({ element, markOverflow }: { element: ResolvedElement; markOverflow: boolean }) {
+  const boxRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const target = element.fontSize ?? 30
+  const minimum = element.minFontSize ?? 18
+  const lineHeight = element.lineHeight ?? 1.2
   const [fontSize, setFontSize] = useState(target)
+  const [overflowing, setOverflowing] = useState(false)
+  const items = element.type === "list" ? element.items ?? [] : null
+  const signature = items ? items.join("\n") : element.text ?? ""
 
   useLayoutEffect(() => {
-    const node = ref.current
-    if (!node) return
+    const box = boxRef.current
+    const content = contentRef.current
+    if (!box || !content) return
+    const padding = (element.padding ?? 0) * 2
+    const overflows = (size: number, slack = 1) =>
+      content.scrollHeight > box.clientHeight - padding + slack
+      || content.scrollWidth > content.clientWidth + 1
+      || (element.maxLines !== undefined && content.scrollHeight > element.maxLines * size * lineHeight + slack + 1)
     let next = target
-    node.style.fontSize = `${next}px`
-    while (next > minimum && (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth)) {
+    box.style.fontSize = `${next}px`
+    while (next > minimum && overflows(next)) {
       next -= 1
-      node.style.fontSize = `${next}px`
+      box.style.fontSize = `${next}px`
     }
     setFontSize(next)
-  }, [element.height, element.text, element.width, minimum, target])
+    // Descenders reach a little past a tight line box; that is not text running out of it.
+    setOverflowing(overflows(next, Math.max(1, next * 0.15)))
+  }, [element.italic, element.fontFamily, element.letterSpacing, element.height, element.maxLines, element.padding, element.width, lineHeight, minimum, signature, target])
+
+  const highlight = element.highlightColor
+    ? { backgroundColor: element.highlightColor, boxDecorationBreak: "clone" as const, WebkitBoxDecorationBreak: "clone" as const }
+    : undefined
+  const listStyle = element.listStyle ?? "disc"
+  const List = listStyle === "number" ? "ol" : "ul"
 
   return (
     <div
-      ref={ref}
-      className="h-full w-full overflow-hidden whitespace-pre-wrap"
+      ref={boxRef}
+      data-fitted
+      data-overflow={overflowing || undefined}
+      className="h-full w-full overflow-hidden"
       style={{
-        fontFamily: element.fontFamily ?? theme.bodyFont ?? "Inter",
+        fontFamily: element.fontFamily,
         fontSize,
-        fontWeight: element.fontWeight ?? 500,
-        lineHeight: element.lineHeight ?? 1.15,
-        color: element.color ?? theme.palette.foreground,
+        fontWeight: element.fontWeight,
+        lineHeight,
+        letterSpacing: element.letterSpacing ? `${element.letterSpacing}em` : undefined,
+        fontStyle: element.italic ? "italic" : undefined,
+        textDecoration: element.underline ? "underline" : undefined,
+        color: element.color,
         textAlign: element.alignment ?? "left",
+        // Only the editor marks text that runs out of its box.
+        boxShadow: markOverflow && overflowing ? "inset 0 0 0 3px #dc2626" : undefined,
         padding: element.padding ?? 0,
         overflowWrap: "normal",
         wordBreak: "normal",
         hyphens: "none",
       }}
     >
-      {element.text}
+      {items ? (
+        <div ref={contentRef}>
+          <List style={{ listStyle: listStyle === "number" ? "decimal" : listStyle, paddingLeft: 28, display: "flex", flexDirection: "column", gap: element.itemGap }}>
+            {items.map((item, index) => (
+              <li key={`${element.id}-${index}`} style={{ color: element.bulletColor }}>
+                <span style={{ color: element.color, ...highlight }}>{item}</span>
+              </li>
+            ))}
+          </List>
+        </div>
+      ) : (
+        <div
+          ref={contentRef}
+          className="whitespace-pre-wrap"
+          style={element.maxLines
+            ? { display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: element.maxLines, overflow: "hidden" }
+            : undefined}
+        >
+          {highlight ? <span style={highlight}>{element.text}</span> : element.text}
+        </div>
+      )}
     </div>
+  )
+}
+
+/** Edits an element where it is drawn: blur saves, Escape cancels. */
+function InlineEditor({
+  element,
+  fontSize,
+  onDone,
+}: {
+  element: ResolvedElement
+  fontSize: number
+  /** null means the edit was cancelled. */
+  onDone: (value: string | null) => void
+}) {
+  const [value, setValue] = useState(() => inlineEditValue(element))
+  const cancelledRef = useRef(false)
+  const multiline = isMultilineElement(element)
+
+  return (
+    <textarea
+      autoFocus
+      aria-label={multiline ? "Maddeleri düzenle (her satır bir madde)" : "Metni düzenle"}
+      value={value}
+      onChange={(event) => setValue(event.target.value)}
+      onFocus={(event) => event.target.setSelectionRange(event.target.value.length, event.target.value.length)}
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault()
+          cancelledRef.current = true
+          event.currentTarget.blur()
+          return
+        }
+        if (event.key === "Enter" && !event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault()
+          event.currentTarget.blur()
+        }
+      }}
+      onBlur={() => onDone(cancelledRef.current ? null : value)}
+      className="block h-full w-full resize-none"
+      style={{
+        fontFamily: element.fontFamily,
+        fontSize,
+        fontWeight: element.fontWeight,
+        lineHeight: element.lineHeight ?? 1.2,
+        fontStyle: element.italic ? "italic" : undefined,
+        textDecoration: element.underline ? "underline" : undefined,
+        letterSpacing: element.letterSpacing ? `${element.letterSpacing}em` : undefined,
+        color: element.color,
+        textAlign: element.alignment ?? "left",
+        padding: element.padding ?? 0,
+        background: "transparent",
+        border: "none",
+        outline: "2px dashed #3b82f6",
+        outlineOffset: -2,
+      }}
+    />
   )
 }
 
 function ElementContent({
   element,
   theme,
+  interactive,
   enableImageGeneration,
   onImageGenerated,
+  onImageRemoved,
+  onImageFallback,
+  imageActionsHost,
+  onImageFailureChange,
 }: {
-  element: PresentationElement
+  element: ResolvedElement
   theme: SlideTheme
+  interactive: boolean
   enableImageGeneration: boolean
   onImageGenerated?: (url: string) => void
+  onImageRemoved?: () => void
+  onImageFallback?: () => void
+  imageActionsHost?: HTMLElement | null
+  onImageFailureChange?: (failed: boolean) => void
 }) {
   if (element.type === "shape") return null
   if (element.type === "image") {
-    if (!element.imagePrompt && !element.imageUrl) {
-      return (
-        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-slate-200 to-blue-100 text-center text-xl font-semibold text-slate-500">
-          Görsel hazırlanıyor
-        </div>
-      )
-    }
     return (
       <SlideImage
+        key={`${element.id}:${element.imagePrompt ?? ""}:${element.imageUrl ?? ""}:${element.imageFallback ? "fallback" : "active"}`}
+        theme={theme}
         imagePrompt={element.imagePrompt ?? ""}
         imageUrl={element.imageUrl}
+        fallback={element.imageFallback}
         altText={element.altText}
         crop={element.crop}
         enableAI={enableImageGeneration}
+        showActions={interactive}
+        actionsHost={element.width >= 0.98 && element.height >= 0.98 ? imageActionsHost : undefined}
+        cover={element.width >= 0.98 && element.height >= 0.98}
+        compact={element.collapsed}
+        onFailureChange={onImageFailureChange}
         seed={element.id}
         onGenerated={onImageGenerated}
+        onRemoved={onImageRemoved}
+        onUseFallback={onImageFallback}
       />
     )
   }
-  if (element.type === "list") {
-    return (
-      <ul
-        className="h-full w-full overflow-hidden"
-        style={{
-          padding: element.padding ?? 6,
-          paddingLeft: (element.padding ?? 6) + 26,
-          fontFamily: element.fontFamily ?? theme.bodyFont ?? "Inter",
-          fontSize: element.fontSize ?? 26,
-          fontWeight: element.fontWeight ?? 450,
-          lineHeight: element.lineHeight ?? 1.3,
-          color: element.color ?? theme.palette.foreground,
-        }}
-      >
-        {(element.items ?? []).map((item, index) => (
-          <li key={`${element.id}-${index}`} className="mb-3" style={{ overflowWrap: "normal", wordBreak: "normal" }}>
-            {item}
-          </li>
-        ))}
-      </ul>
-    )
-  }
-  return <FittedText element={element} theme={theme} />
+  return <FittedText element={element} markOverflow={interactive} />
 }
 
 export default function SlideCanvas({
   slide,
   theme,
   interactive = false,
-  selectedElementId,
+  selectedIds = [],
   onSelectElement,
-  onElementChange,
-  onElementDelete,
+  onElementsChange,
+  onElementsDelete,
+  onImageCrop,
+  toolsHost,
   onImageGenerated,
+  onImageRemoved,
+  onImageFallback,
+  onTextCommit,
   enableImageGeneration = false,
+  showGrid = false,
+  snapToGrid = true,
   className,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const [scale, setScale] = useState(1)
+  const [imageActionsHost, setImageActionsHost] = useState<HTMLDivElement | null>(null)
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set())
+  const [editing, setEditing] = useState<{ id: string; fontSize: number } | null>(null)
+  const [pickingFocal, setPickingFocal] = useState<string | null>(null)
+  const primaryId = selectedIds[selectedIds.length - 1] ?? null
+  const visuals = resolveSlideVisuals(slide, theme, { unavailableImages: failedImages })
+  const reportImageFailure = (id: string, failed: boolean) => setFailedImages((current) => {
+    if (current.has(id) === failed) return current
+    const next = new Set(current)
+    if (failed) next.add(id)
+    else next.delete(id)
+    return next
+  })
 
   useLayoutEffect(() => {
     const host = hostRef.current
@@ -160,13 +282,16 @@ export default function SlideCanvas({
   }, [])
 
   useEffect(() => {
-    if (!interactive || !selectedElementId) return
+    if (!interactive || !selectedIds.length) return
     const onKeyDown = (event: KeyboardEvent) => {
-      const element = slide.elements?.find((item) => item.id === selectedElementId)
-      if (!element) return
+      // Editing a field or using a menu or toolbar must never delete or move a canvas element.
+      if (event.defaultPrevented || isTypingTarget(event.target)) return
+      if (event.target instanceof Element && event.target.closest("[role=toolbar],[role=listbox],[role=menu],[role=dialog]")) return
+      const elements = (slide.elements ?? []).filter((item) => selectedIds.includes(item.id))
+      if (!elements.length) return
       if (event.key === "Delete" || event.key === "Backspace") {
         event.preventDefault()
-        onElementDelete?.(element.id)
+        onElementsDelete?.(elements.map((element) => element.id))
         return
       }
       const step = event.shiftKey ? 0.01 : 0.0025
@@ -178,15 +303,15 @@ export default function SlideCanvas({
       }[event.key]
       if (!movement) return
       event.preventDefault()
-      onElementChange?.({
+      onElementsChange?.(elements.map((element) => ({
         ...element,
         x: clamp(element.x + movement[0], 0, 1 - element.width),
         y: clamp(element.y + movement[1], 0, 1 - element.height),
-      })
+      })))
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [interactive, onElementChange, onElementDelete, selectedElementId, slide.elements])
+  }, [interactive, onElementsChange, onElementsDelete, selectedIds, slide.elements])
 
   function startPointerAction(
     event: React.PointerEvent,
@@ -196,25 +321,36 @@ export default function SlideCanvas({
     if (!interactive) return
     event.preventDefault()
     event.stopPropagation()
-    onSelectElement?.(element.id)
+    // preventDefault keeps focus where it is, so an open text edit is closed by hand.
+    if (editing && document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey
+    onSelectElement?.(element.id, additive)
+    // Adding to a selection is not the start of a drag.
+    if (additive) return
     const startX = event.clientX
     const startY = event.clientY
     const initial = element
+    const snap = (value: number) => snapToGrid ? Math.round(value / 0.01) * 0.01 : value
+    let dragging = false
     const onMove = (moveEvent: PointerEvent) => {
-      const dx = (moveEvent.clientX - startX) / (PRESENTATION_WIDTH * scale)
-      const dy = (moveEvent.clientY - startY) / (PRESENTATION_HEIGHT * scale)
+      // A click or double-click with a trembling hand must not nudge the element.
+      if (!dragging && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return
+      dragging = true
+      const effectiveScale = scale
+      const dx = (moveEvent.clientX - startX) / (PRESENTATION_WIDTH * effectiveScale)
+      const dy = (moveEvent.clientY - startY) / (PRESENTATION_HEIGHT * effectiveScale)
       if (mode === "move") {
-        onElementChange?.({
+        onElementsChange?.([{
           ...initial,
-          x: clamp(initial.x + dx, 0, 1 - initial.width),
-          y: clamp(initial.y + dy, 0, 1 - initial.height),
-        })
+          x: clamp(snap(initial.x + dx), 0, 1 - initial.width),
+          y: clamp(snap(initial.y + dy), 0, 1 - initial.height),
+        }])
       } else {
-        onElementChange?.({
+        onElementsChange?.([{
           ...initial,
-          width: clamp(initial.width + dx, 0.05, 1 - initial.x),
-          height: clamp(initial.height + dy, 0.05, 1 - initial.y),
-        })
+          width: clamp(snap(initial.width + dx), 0.05, 1 - initial.x),
+          height: clamp(snap(initial.height + dy), 0.05, 1 - initial.y),
+        }])
       }
     }
     const onUp = () => {
@@ -228,8 +364,8 @@ export default function SlideCanvas({
   return (
     <div
       ref={hostRef}
-      className={["relative aspect-video w-full overflow-hidden bg-white", className].filter(Boolean).join(" ")}
-      onPointerDown={() => onSelectElement?.(null)}
+      className={["relative aspect-video w-full overflow-hidden", className].filter(Boolean).join(" ")}
+      onPointerDown={() => { setPickingFocal(null); onSelectElement?.(null) }}
       data-canvas-width={PRESENTATION_WIDTH}
       data-canvas-height={PRESENTATION_HEIGHT}
     >
@@ -240,17 +376,61 @@ export default function SlideCanvas({
           height: PRESENTATION_HEIGHT,
           transform: `scale(${scale})`,
           transformOrigin: "top left",
-          ...background(theme, slide),
+          background: visuals.background,
+          // Controls drawn inside the scaled slide are enlarged back to a usable size.
+          ["--control-scale" as string]: interactive ? Math.min(2.2, Math.max(1, 1 / scale)) : 1,
         }}
       >
-        {(slide.elements ?? []).filter((element) => !element.hidden).map((element) => {
-          const selected = interactive && element.id === selectedElementId
+        {showGrid ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-[999] opacity-20"
+            style={{
+              backgroundImage: "linear-gradient(to right, rgba(37,99,235,.35) 1px, transparent 1px), linear-gradient(to bottom, rgba(37,99,235,.35) 1px, transparent 1px)",
+              backgroundSize: "64px 64px",
+            }}
+          />
+        ) : null}
+        {visuals.decorations.map((decoration) => (
+          <div
+            key={decoration.key}
+            aria-hidden="true"
+            className="pointer-events-none absolute"
+            style={{
+              left: decoration.x,
+              top: decoration.y,
+              width: decoration.width,
+              height: decoration.height,
+              background: decoration.color,
+              borderRadius: decoration.radius,
+              zIndex: 2,
+            }}
+          />
+        ))}
+        {visuals.elements.map((element) => {
+          const selected = interactive && selectedIds.includes(element.id)
+          // Handlers receive the stored element, never the themed copy.
+          const stored = slide.elements?.find((item) => item.id === element.id)
+          // Dragging starts from what is on screen, which differs while a picture is unavailable.
+          const source = stored && !element.collapsed
+            ? { ...stored, x: element.x, y: element.y, width: element.width, height: element.height }
+            : undefined
+          const editable = interactive && !!onTextCommit && !!stored && isInlineEditable(element)
+          const isEditing = editable && editing?.id === element.id
           return (
             <div
               key={element.id}
+              data-element-type={element.type}
+              title={editable && !isEditing ? "Düzenlemek için çift tıklayın" : undefined}
+              onDoubleClick={editable ? (event) => {
+                event.stopPropagation()
+                const fitted = event.currentTarget.querySelector<HTMLElement>("[data-fitted]")
+                setEditing({ id: element.id, fontSize: Number.parseFloat(fitted?.style.fontSize ?? "") || element.fontSize || 30 })
+              } : undefined}
               className={selected ? "outline outline-2 outline-blue-500" : ""}
               style={{
                 position: "absolute",
+                boxSizing: "border-box",
                 left: element.x * PRESENTATION_WIDTH,
                 top: element.y * PRESENTATION_HEIGHT,
                 width: element.width * PRESENTATION_WIDTH,
@@ -259,33 +439,93 @@ export default function SlideCanvas({
                 transform: `rotate(${element.rotation}deg)`,
                 opacity: element.opacity,
                 background: element.backgroundColor,
-                border: element.border
-                  ? `${element.border.width}px ${element.border.style} ${element.border.color}`
-                  : undefined,
+                ...borderCss(element.border),
+                boxShadow: element.shadow,
                 borderRadius: element.radius,
                 overflow: "hidden",
                 cursor: interactive ? "move" : "default",
               }}
-              onPointerDown={(event) => startPointerAction(event, element, "move")}
+              onPointerDown={(event) => {
+                if (pickingFocal === element.id && stored) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  const box = event.currentTarget.getBoundingClientRect()
+                  const fraction = (value: number) => Math.round(clamp(value, 0, 1) * 100) / 100
+                  onImageCrop?.(element.id, {
+                    objectFit: "cover",
+                    zoom: stored.crop?.zoom ?? 1,
+                    focalX: fraction((event.clientX - box.left) / box.width),
+                    focalY: fraction((event.clientY - box.top) / box.height),
+                  })
+                  setPickingFocal(null)
+                  return
+                }
+                if (source) startPointerAction(event, source, "move")
+              }}
             >
-              <ElementContent
+              {isEditing && editing ? (
+                <InlineEditor
+                  element={element}
+                  fontSize={editing.fontSize}
+                  onDone={(value) => {
+                    setEditing(null)
+                    if (value !== null) onTextCommit?.(element.id, value)
+                  }}
+                />
+              ) : <ElementContent
                 element={element}
                 theme={theme}
+                interactive={interactive}
                 enableImageGeneration={enableImageGeneration}
                 onImageGenerated={(url) => onImageGenerated?.(element.id, url)}
-              />
-              {selected ? (
+                onImageRemoved={() => onImageRemoved?.(element.id)}
+                onImageFallback={() => onImageFallback?.(element.id)}
+                imageActionsHost={imageActionsHost}
+                onImageFailureChange={(failed) => reportImageFailure(element.id, failed)}
+              />}
+              {selected && element.id === primaryId && !isEditing ? (
                 <button
                   type="button"
                   aria-label="Elementi yeniden boyutlandır"
                   className="absolute bottom-0 right-0 h-5 w-5 cursor-se-resize bg-blue-500"
-                  onPointerDown={(event) => startPointerAction(event, element, "resize")}
+                  onPointerDown={(event) => source && startPointerAction(event, source, "resize")}
                 />
               ) : null}
             </div>
           )
         })}
+        {/* Above overlays and text, so a failed cover picture can still be retried or removed. */}
+        <div ref={setImageActionsHost} className="pointer-events-none absolute inset-x-0 bottom-12 z-40 flex justify-center" />
       </div>
+      {/* Outside the scaled slide, so these stay readable at any zoom. */}
+      {interactive && enableImageGeneration ? visuals.elements
+        .filter((element) => element.type === "image" && element.imageUrl && !element.collapsed && !failedImages.has(element.id))
+        .map((element) => (
+          <ImageRefreshControl
+            key={element.id}
+            box={element}
+            prompt={element.imagePrompt ?? ""}
+            onGenerated={(url) => onImageGenerated?.(element.id, url)}
+          />
+        )) : null}
+      {interactive && onImageCrop ? visuals.elements
+        .filter((element) => element.type === "image" && element.id === primaryId && !element.collapsed)
+        .map((element) => {
+          const tools = (
+            <ImageTools
+              key={element.id}
+              box={element}
+              docked={Boolean(toolsHost)}
+              crop={slide.elements?.find((item) => item.id === element.id)?.crop}
+              picking={pickingFocal === element.id}
+              onPickFocal={(picking) => setPickingFocal(picking ? element.id : null)}
+              onCrop={(crop) => onImageCrop(element.id, crop)}
+              onPlaceholder={() => onImageFallback?.(element.id)}
+              onRemove={() => onImageRemoved?.(element.id)}
+            />
+          )
+          return toolsHost ? createPortal(tools, toolsHost, element.id) : tools
+        }) : null}
     </div>
   )
 }

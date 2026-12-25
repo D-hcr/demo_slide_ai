@@ -78,6 +78,18 @@ describe("PDF renderer Worker security", () => {
     ).toBe(415)
   })
 
+  it("reports readiness on /health without rendering or revealing the token", async () => {
+    const { worker, env, launch } = createHarness()
+    const ready = await worker.fetch(new Request("http://127.0.0.1/health"), env)
+    expect(ready.status).toBe(200)
+    expect(await ready.json()).toEqual({ status: "ok", checks: { browser: true, token: true } })
+
+    const unready = await worker.fetch(new Request("http://127.0.0.1/health"), { ...env, PDF_RENDER_TOKEN: undefined })
+    expect(unready.status).toBe(503)
+    expect(await unready.json()).toEqual({ status: "not_ready", checks: { browser: true, token: false } })
+    expect(launch).not.toHaveBeenCalled()
+  })
+
   it("rejects missing or invalid internal access", async () => {
     const { worker, env, launch } = createHarness()
     const missing = await worker.fetch(

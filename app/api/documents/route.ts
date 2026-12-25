@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { db, schema } from "@/db"
-import { desc, eq, and } from "drizzle-orm"
+import { eq, and } from "drizzle-orm"
 import { ZodError } from "zod"
 import { buildSlidesArtifactEnvelope, type SlidesState } from "@/lib/artifacts/slidesArtifact"
 import { ApiError, apiErrorResponse, createRequestId, handleApiError } from "@/server/api/errors"
 import { parseJsonRequest } from "@/server/validation/request"
+import { listPresentations } from "@/server/documents/list"
 import { createDocumentRequestSchema, slideDeckSchema } from "@/server/validation/schemas"
 
 async function parseCreateDocumentRequest(request: Request) {
@@ -26,15 +27,7 @@ export async function GET() {
     if (!session?.user?.id) {
       return apiErrorResponse("AUTHENTICATION_REQUIRED", "Authentication required.", 401, requestId)
     }
-    const documents = await db
-      .select({
-        id: schema.documents.id,
-        title: schema.documents.title,
-        updatedAt: schema.documents.updatedAt,
-      })
-      .from(schema.documents)
-      .where(eq(schema.documents.userId, session.user.id))
-      .orderBy(desc(schema.documents.updatedAt))
+    const documents = await listPresentations(session.user.id, 500)
     return NextResponse.json(documents, { headers: { "x-request-id": requestId } })
   } catch (error) {
     return handleApiError(error, requestId)

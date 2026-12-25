@@ -11,7 +11,10 @@ export type ApiErrorCode =
   | "FORBIDDEN"
   | "NOT_FOUND"
   | "CONFLICT"
+  | "AI_JOB_IN_PROGRESS"
   | "SERVICE_UNAVAILABLE"
+  | "PDF_WORKER_UNAVAILABLE"
+  | "PDF_RENDER_FAILED"
   | "AI_PROVIDER_REQUEST_INVALID"
   | "AI_PROVIDER_CONFIGURATION_ERROR"
   | "AI_PROVIDER_RATE_LIMITED"
@@ -43,11 +46,26 @@ export function apiErrorResponse(
   message: string,
   status: number,
   requestId = createRequestId(),
-  details?: Record<string, string[]>
+  details?: Record<string, string[]>,
+  meta?: { retryAfterSeconds?: number }
 ) {
+  const headers = new Headers({
+    "cache-control": "no-store",
+  })
+  if (meta?.retryAfterSeconds !== undefined) {
+    headers.set("retry-after", String(meta.retryAfterSeconds))
+  }
   return NextResponse.json(
-    { error: { code, message, requestId, ...(details ? { details } : {}) } },
-    { status, headers: { "cache-control": "no-store" } }
+    {
+      error: {
+        code,
+        message,
+        requestId,
+        ...(details ? { details } : {}),
+        ...(meta?.retryAfterSeconds !== undefined ? { retryAfterSeconds: meta.retryAfterSeconds } : {}),
+      },
+    },
+    { status, headers }
   )
 }
 
@@ -65,6 +83,17 @@ export function handleApiError(error: unknown, requestId = createRequestId()) {
     return apiErrorResponse(error.code, error.message, error.status, requestId, error.details)
   }
   if (error instanceof AiError) {
+    if (error.code === "AI_PROVIDER_RATE_LIMITED") {
+      const retryAfterSeconds = Math.max(1, Math.ceil((error.retryAfterMs ?? 1_000) / 1_000))
+      return apiErrorResponse(
+        error.code,
+        "AI servisi yoğun. Lütfen belirtilen süre sonra tekrar deneyin.",
+        error.status,
+        requestId,
+        undefined,
+        { retryAfterSeconds }
+      )
+    }
     return apiErrorResponse(error.code, error.safeMessage, error.status, requestId)
   }
   if (error instanceof ZodError) {

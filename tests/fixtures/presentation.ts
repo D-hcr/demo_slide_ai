@@ -53,3 +53,10 @@ export const validGeneratedDeck: GeneratedDeck = {
     notes: `Bu slaytta ${index + 1}. öğrenme amacı açıklanır; öğrencilerden görseldeki ayrıntıları yorumlamaları istenir.`,
   })),
 }
+
+export const validBatches = [0, 3, 6].map((start) => ({
+  slides: validGeneratedDeck.slides.slice(start, start + 3).map((slide, offset) => ({
+    index: start + offset,
+    slide,
+  })),
+}))

@@ -198,6 +198,18 @@ async function renderPdf(html: string, env: Env, dependencies: WorkerDependencie
 export function createPdfWorker(dependencies: WorkerDependencies = { launch: puppeteer.launch }) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
+      // Readiness only: says whether rendering can work, never any configured value.
+      if (request.method === "GET" && new URL(request.url).pathname === "/health") {
+        const checks = {
+          browser: Boolean(env.BROWSER),
+          token: (env.PDF_RENDER_TOKEN?.length ?? 0) >= 24,
+        }
+        const ready = checks.browser && checks.token
+        return Response.json(
+          { status: ready ? "ok" : "not_ready", checks },
+          { status: ready ? 200 : 503, headers: { "cache-control": "no-store" } }
+        )
+      }
       if (request.method !== "POST") return jsonError("METHOD_NOT_ALLOWED", 405)
       const contentType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
       if (contentType !== "application/json") return jsonError("INVALID_CONTENT_TYPE", 415)

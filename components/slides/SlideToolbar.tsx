@@ -1,5 +1,8 @@
-// /home/hacer/Desktop/slied_project/slide-ai/components/slides/SlideToolbar.tsx
 "use client"
+
+import type { ReactNode } from "react"
+import PdfWorkerBadge from "@/components/export/PdfWorkerBadge"
+import { PDF_WORKER_HELP, type PdfWorkerStatus } from "@/components/export/usePdfWorkerStatus"
 
 interface Props {
   onAdd: () => void
@@ -26,6 +29,26 @@ interface Props {
   isSaving: boolean
   isDirty: boolean
   deckId: string
+  pdfStatus: PdfWorkerStatus
+  onRecheckPdf: () => void
+  onToggleInspector: () => void
+  inspectorOpen: boolean
+  zoom: number
+  onZoomChange: (zoom: number) => void
+  showGrid: boolean
+  onToggleGrid: () => void
+  snapToGrid: boolean
+  onToggleSnap: () => void
+  onToggleRail?: () => void
+  railOpen?: boolean
+  /** Save state and messages, kept in the first row. */
+  status?: ReactNode
+  /** Text tools; while they are present they replace the general tools. */
+  formatTools?: ReactNode
+  /** Theme button of the general row. */
+  themeControl?: ReactNode
+  /** Layout and background of the open slide. */
+  slideControls?: ReactNode
 }
 
 export default function SlideToolbar({
@@ -52,62 +75,95 @@ export default function SlideToolbar({
 
   isSaving,
   isDirty,
+  pdfStatus,
+  onRecheckPdf,
+  onToggleInspector,
+  inspectorOpen,
+  zoom,
+  onZoomChange,
+  showGrid,
+  onToggleGrid,
+  snapToGrid,
+  onToggleSnap,
+  onToggleRail,
+  railOpen,
+  status,
+  formatTools,
+  themeControl,
+  slideControls,
 }: Props) {
+  const pdfUnavailable = pdfStatus === "unavailable"
+
   return (
-    <div className="flex gap-2 border-b border-zinc-800 p-3 items-center">
-      <button onClick={onAdd} className="btn">➕ Add</button>
-      <button onClick={onDuplicate} className="btn">⧉ Duplicate</button>
-      <button onClick={onDelete} className="btn">🗑 Delete</button>
-      <button onClick={onMoveUp} className="btn">⬆ Up</button>
-      <button onClick={onMoveDown} className="btn">⬇ Down</button>
+    <div role="toolbar" aria-label="Slayt araçları" className="editor-toolbar border-b border-line bg-surface text-xs">
+      <div role="group" aria-label="Slayt işlemleri" className="flex flex-wrap items-center gap-1 px-2 py-1">
+        <button type="button" onClick={onAdd} className="ui-btn">+ Slayt</button>
+        <button type="button" onClick={onDuplicate} className="ui-btn" title="Slaytı kopyala">Kopyala</button>
+        <button type="button" onClick={onDelete} className="ui-btn-danger" title="Slaytı sil">Sil</button>
+        <button type="button" onClick={onMoveUp} aria-label="Slaytı yukarı taşı" title="Slaytı yukarı taşı" className="ui-btn">↑</button>
+        <button type="button" onClick={onMoveDown} aria-label="Slaytı aşağı taşı" title="Slaytı aşağı taşı" className="ui-btn">↓</button>
+        <button type="button" onClick={onUndo} disabled={!canUndo || isUndoing} className="ui-btn" aria-label="Geri al" aria-busy={isUndoing} title={canUndo ? "Geri al" : "Geri alınacak geçmiş yok"}>↩</button>
+        <button type="button" onClick={onRedo} disabled={!canRedo || isRedoing} className="ui-btn" aria-label="İleri al" aria-busy={isRedoing} title={canRedo ? "İleri al" : "İleri alınacak kayıt yok"}>↪</button>
+        <button type="button" onClick={onRegenerateText} className="ui-btn">Metni yenile</button>
+        <button type="button" onClick={onRegenerateImage} className="ui-btn" title="Yapay zeka yeni bir görsel istemi yazar ve görseli yeniden üretir">Görseli yenile</button>
+        {onToggleRail ? <button type="button" onClick={onToggleRail} aria-pressed={railOpen} className="ui-btn" title="Slayt küçük resimlerini aç veya kapat">Slaytlar</button> : null}
+        <button type="button" onClick={onToggleInspector} aria-pressed={inspectorOpen} className="ui-btn" title={inspectorOpen ? "Inspector’ı kapat" : "Inspector’ı aç"}>Inspector</button>
+        {status}
 
-      <button
-        onClick={onUndo}
-        disabled={!canUndo || isUndoing}
-        className="btn disabled:opacity-50"
-        title={canUndo ? "Geri al" : "Geri alınacak geçmiş yok"}
-      >
-        {isUndoing ? "↩ Undo..." : "↩ Undo"}
-      </button>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          <PdfWorkerBadge status={pdfStatus} onRecheck={onRecheckPdf} />
+          <button
+            type="button"
+            onClick={onExportPdf}
+            disabled={isExportingPdf || pdfUnavailable}
+            aria-busy={isExportingPdf}
+            aria-describedby={pdfUnavailable ? "pdf-worker-help" : undefined}
+            className="ui-btn"
+            title={pdfUnavailable ? PDF_WORKER_HELP : "PDF olarak indir"}
+          >
+            {isExportingPdf ? "PDF hazırlanıyor…" : "PDF indir"}
+          </button>
+          <button type="button" onClick={onExportPptx} disabled={isExportingPptx} aria-busy={isExportingPptx} className="ui-btn" title="PPTX olarak indir">
+            {isExportingPptx ? "PPTX hazırlanıyor…" : "PPTX indir"}
+          </button>
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={isSaving || !isDirty}
+            className="ui-btn-primary"
+            title={isDirty ? "Kaydet" : "Değişiklik yok"}
+          >
+            {isSaving ? "Kaydediliyor…" : "Kaydet"}
+          </button>
+        </div>
+      </div>
+      {pdfUnavailable ? <p id="pdf-worker-help" className="px-2 pb-1 text-right text-xs text-warning">{PDF_WORKER_HELP}</p> : null}
 
-      <button
-        onClick={onRedo}
-        disabled={!canRedo || isRedoing}
-        className="btn disabled:opacity-50"
-        title={canRedo ? "İleri al" : "İleri alınacak kayıt yok"}
-      >
-        {isRedoing ? "↪ Redo..." : "↪ Redo"}
-      </button>
-
-      <button onClick={onRegenerateText} className="btn">♻️ Regenerate Text</button>
-      <button onClick={onRegenerateImage} className="btn">🖼 Regenerate Image</button>
-
-      <button
-        onClick={onExportPdf}
-        disabled={isExportingPdf}
-        className="btn disabled:opacity-50"
-        title="PDF olarak indir"
-      >
-        {isExportingPdf ? "📄 PDF..." : "📄 PDF Export"}
-      </button>
-
-      <button
-        onClick={onExportPptx}
-        disabled={isExportingPptx}
-        className="btn disabled:opacity-50"
-        title="PPTX olarak indir"
-      >
-        {isExportingPptx ? "📦 PPTX..." : "📦 PPTX Export"}
-      </button>
-
-      <button
-        onClick={onSave}
-        disabled={isSaving || !isDirty}
-        className="ml-auto rounded bg-green-600 px-3 py-1 text-white disabled:opacity-50"
-        title={isDirty ? "Kaydet" : "Değişiklik yok"}
-      >
-        {isSaving ? "💾 Saving..." : "💾 Save"}
-      </button>
+      <div className="border-t border-line bg-subtle px-2 py-1">
+        {formatTools ?? (
+          <div role="group" aria-label="Sunum ve slayt araçları" className="flex flex-wrap items-center gap-1">
+            {themeControl}
+            {slideControls}
+            <button type="button" onClick={onToggleGrid} aria-pressed={showGrid} className="ui-btn">Grid {showGrid ? "açık" : "kapalı"}</button>
+            <button type="button" onClick={onToggleSnap} aria-pressed={snapToGrid} className="ui-btn">Snap {snapToGrid ? "açık" : "kapalı"}</button>
+            <label className="ui-btn cursor-default">
+              Zoom
+              <input
+                aria-label="Canvas zoom"
+                type="range"
+                min="0.5"
+                max="1.5"
+                step="0.05"
+                value={zoom}
+                onChange={(event) => onZoomChange(Number(event.target.value))}
+                className="w-16"
+              />
+              <span className="w-9 text-right">{Math.round(zoom * 100)}%</span>
+            </label>
+            <button type="button" onClick={() => onZoomChange(1)} className="ui-btn" title="Slaytı alana sığdır">Fit</button>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

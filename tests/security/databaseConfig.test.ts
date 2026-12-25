@@ -10,6 +10,18 @@ describe("database TLS configuration", () => {
     expect(config.ssl).toEqual({ rejectUnauthorized: true })
   })
 
+  it.each(["require", "verify-ca"])("keeps full verification for sslmode=%s without pg's warning", (sslmode) => {
+    const config = resolveDatabaseConnectionConfig({
+      NODE_ENV: "development",
+      DATABASE_URL: `postgresql://user:p%40ss@db.example.com/app?sslmode=${sslmode}&channel_binding=require`,
+    })
+    const url = new URL(config.connectionString)
+    expect(url.searchParams.get("sslmode")).toBe("verify-full")
+    expect(url.searchParams.get("channel_binding")).toBe("require")
+    expect(url.password).toBe("p%40ss")
+    expect(config.ssl).toEqual({ rejectUnauthorized: true })
+  })
+
   it.each(["disable", "allow", "prefer", "no-verify"])(
     "rejects insecure production sslmode=%s",
     (sslmode) => {

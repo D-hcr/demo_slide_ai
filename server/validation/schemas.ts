@@ -23,10 +23,73 @@ export const themeNameSchema = z.enum([
   "Default", "Sunset", "Forest", "Royal",
 ])
 
+const presentationTypeAliases: Record<string, z.infer<typeof slideTypeSchema>> = {
+  cover: "title",
+  closing: "summary",
+  "section-divider": "section",
+  card: "cards",
+  stat: "statistics",
+}
+
+const presentationLayoutAliases: Record<string, z.infer<typeof slideLayoutSchema>> = {
+  cover: "title-cover",
+  "text+image": "text-image",
+  "image+text": "image-text",
+  divider: "section-divider",
+  cards: "cards-grid",
+  quote: "quote-fact",
+  closing: "questions-closing",
+}
+
+function normalizePresentationSlide(value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return value
+  const slide = value as Record<string, unknown>
+  const typeAlias = typeof slide.slideType === "string"
+    ? presentationTypeAliases[slide.slideType.trim().toLowerCase()]
+    : undefined
+  const layoutAlias = typeof slide.slideLayout === "string"
+    ? presentationLayoutAliases[slide.slideLayout.trim().toLowerCase()]
+    : undefined
+  const type = typeof slide.type === "string"
+    ? presentationTypeAliases[slide.type.trim().toLowerCase()] ?? slide.type
+    : typeAlias
+  const layout = typeof slide.layout === "string"
+    ? presentationLayoutAliases[slide.layout.trim().toLowerCase()] ?? slide.layout
+    : layoutAlias
+  const normalized = { ...slide }
+  delete normalized.slideType
+  delete normalized.slideLayout
+  if (type) normalized.type = type
+  if (layout) normalized.layout = layout
+  return normalized
+}
+
+function normalizePresentationAliases(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !Array.isArray((value as { slides?: unknown }).slides)) {
+    return value
+  }
+  const record = value as { slides: unknown[] }
+  return {
+    ...record,
+    slides: record.slides.map((entry) => {
+      if (typeof entry !== "object" || entry === null) return entry
+      const wrapper = entry as Record<string, unknown>
+      return typeof wrapper.slide === "object" && wrapper.slide !== null
+        ? { ...wrapper, slide: normalizePresentationSlide(wrapper.slide) }
+        : normalizePresentationSlide(entry)
+    }),
+  }
+}
+
 export const deckMetaSchema = z.object({
   topic: trimmedString(1, LIMITS.topicCharacters).optional(),
   audience: trimmedString(1, LIMITS.audienceCharacters).optional(),
   tone: trimmedString(1, LIMITS.toneCharacters).optional(),
+  // Choices from the "new presentation" form. Every meta value is stored as text.
+  language: trimmedString(2, 40).optional(),
+  slideCount: z.string().regex(/^\d{1,2}$/).optional(),
+  visualStyle: trimmedString(1, LIMITS.visualStyleCharacters).optional(),
+  instructions: trimmedString(1, LIMITS.instructionsCharacters).optional(),
 }).strict()
 
 export const slideContentSchema = z.object({
@@ -43,6 +106,7 @@ export const slideNotesSchema = z.string().max(LIMITS.speakerNotesCharacters)
 
 const normalizedCoordinate = z.number().finite().min(0).max(1)
 const colorValue = z.string().trim().min(1).max(100)
+const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/)
 
 export const presentationElementTypeSchema = z.enum([
   "text", "image", "shape", "list", "chart", "stat", "quote",
@@ -76,6 +140,14 @@ export const presentationElementSchema = z.object({
   lineHeight: z.number().finite().min(0.8).max(2).optional(),
   color: colorValue.optional(),
   alignment: z.enum(["left", "center", "right"]).optional(),
+  italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
+  highlightColor: hexColor.optional(),
+  /** In em. */
+  letterSpacing: z.number().finite().min(-0.05).max(0.2).optional(),
+  listStyle: z.enum(["disc", "circle", "square", "number", "none"]).optional(),
+  /** The user picked the size: it is drawn as is instead of being themed or shrunk. */
+  sizeLocked: z.boolean().optional(),
   backgroundColor: colorValue.optional(),
   border: borderSchema.optional(),
   radius: z.number().finite().min(0).max(100).optional(),
@@ -85,6 +157,7 @@ export const presentationElementSchema = z.object({
   items: z.array(z.string().trim().min(1).max(LIMITS.bulletCharacters)).max(LIMITS.bulletCount).optional(),
   imageUrl: slideImageSchema.shape.imageUrl,
   imagePrompt: slideImageSchema.shape.imagePrompt.optional(),
+  imageFallback: z.boolean().optional(),
   crop: cropSchema.optional(),
   altText: z.string().trim().max(LIMITS.altTextCharacters).optional(),
   hidden: z.boolean().default(false),
@@ -114,6 +187,7 @@ export const slideSchema = z.object({
     .refine(uniqueSlideIds, "Duplicate element IDs are not allowed").optional(),
   speakerNotes: slideNotesSchema.optional(),
   visualBrief: z.string().trim().max(LIMITS.imagePromptCharacters).optional(),
+  contentSource: z.enum(["ai", "plan-fallback"]).optional(),
   background: z.object({
     color: colorValue.optional(),
     imageUrl: slideImageSchema.shape.imageUrl,
@@ -134,11 +208,60 @@ export const composedSlideSchema = aiSlideSchema.extend({
   type: slideTypeSchema,
   layout: slideLayoutSchema,
   visualBrief: trimmedString(1, LIMITS.imagePromptCharacters),
+  contentSource: z.enum(["ai", "plan-fallback"]).optional(),
 }).strict()
 
 function uniqueSlideIds(slides: Array<{ id: string }>) {
   return new Set(slides.map((slide) => slide.id)).size === slides.length
 }
+
+// User-made slide themes. Only hex colours, listed fonts and bounded numbers are
+// accepted: these values end up in CSS inside the PDF renderer.
+export const themeFontSchema = z.enum(["sans", "serif", "rounded", "office", "tech", "grotesk"])
+
+export const customThemeSchema = z.object({
+  id: documentIdSchema,
+  name: trimmedString(1, 40),
+  colors: z.object({
+    canvas: hexColor,
+    surface: hexColor,
+    primaryText: hexColor,
+    secondaryText: hexColor,
+    accent: hexColor,
+    accentSoft: hexColor,
+    accent2: hexColor.optional(),
+    accent3: hexColor.optional(),
+    shadow: hexColor.optional(),
+    highlight: hexColor.optional(),
+    border: hexColor,
+    card: hexColor,
+    success: hexColor,
+    warning: hexColor,
+    danger: hexColor,
+  }).strict(),
+  typography: z.object({
+    headingFont: themeFontSchema,
+    bodyFont: themeFontSchema,
+    titleSize: z.number().int().min(32).max(64),
+    subtitleSize: z.number().int().min(16).max(32),
+    bodySize: z.number().int().min(16).max(30),
+    lineHeight: z.number().min(1.1).max(1.8),
+    fontWeight: z.number().int().min(400).max(900),
+    letterSpacing: z.number().min(-0.03).max(0.1),
+  }).strict(),
+  style: z.object({
+    cardRadius: z.number().int().min(0).max(40),
+    borderRadius: z.number().int().min(0).max(48),
+    shadow: z.enum(["none", "soft", "strong"]),
+    spacing: z.number().int().min(8).max(40),
+    imageFrame: z.enum(["none", "thin", "thick"]),
+    accentBar: z.enum(["none", "bar", "band", "duo", "dots", "square"]),
+    divider: z.enum(["none", "line", "accent"]),
+  }).strict(),
+}).strict()
+
+/** The editable part of a theme; the server owns the ID. */
+export const customThemeInputSchema = customThemeSchema.omit({ id: true })
 
 export const slideDeckSchema = z.object({
   id: documentIdSchema,
@@ -151,6 +274,8 @@ export const slideDeckSchema = z.object({
   slides: z.array(slideSchema).max(LIMITS.slideCount)
     .refine(uniqueSlideIds, "Duplicate slide IDs are not allowed"),
   themeName: themeNameSchema,
+  /** A copy of the user's theme, so the deck keeps its look if the theme is edited or deleted. */
+  customTheme: customThemeSchema.optional(),
   meta: deckMetaSchema.optional(),
 }).strict()
 
@@ -163,12 +288,12 @@ export const generatedDeckSchema = z.object({
   slides: z.array(composedSlideSchema).min(1).max(LIMITS.slideCount),
 }).strict()
 
-export const composedSlidesBatchSchema = z.object({
+export const composedSlidesBatchSchema = z.preprocess(normalizePresentationAliases, z.object({
   slides: z.array(z.object({
     index: z.number().int().min(0).max(LIMITS.slideCount - 1),
     slide: composedSlideSchema,
   }).strict()).min(1).max(3),
-}).strict()
+}).strict())
 
 export const presentationPlanSlideSchema = z.object({
   index: z.number().int().min(0).max(LIMITS.slideCount - 1),
@@ -180,12 +305,12 @@ export const presentationPlanSlideSchema = z.object({
   visualIdea: trimmedString(1, LIMITS.imagePromptCharacters),
 }).strict()
 
-export const presentationPlanSchema = z.object({
+const presentationPlanObjectSchema = (minimum: number, maximum: number) => z.object({
   objective: trimmedString(1, 500),
   audienceLevel: trimmedString(1, 200),
   narrative: trimmedString(1, 1_000),
   sections: z.array(trimmedString(1, 200)).min(2).max(8),
-  slides: z.array(presentationPlanSlideSchema).min(8).max(10),
+  slides: z.array(presentationPlanSlideSchema).min(minimum).max(maximum),
 }).strict().transform((plan) => {
   const oneBased = plan.slides.every((slide, index) => slide.index === index + 1)
   return oneBased
@@ -195,6 +320,13 @@ export const presentationPlanSchema = z.object({
   message: "Plan slide indexes must be sequential",
   path: ["slides"],
 })
+
+/** Without an explicit count a plan keeps the default range of 8–10 slides. */
+export function presentationPlanSchemaFor(slideCount?: number) {
+  return z.preprocess(normalizePresentationAliases, presentationPlanObjectSchema(slideCount ?? 8, slideCount ?? 10))
+}
+
+export const presentationPlanSchema = presentationPlanSchemaFor()
 
 export const repairedSlidesSchema = z.object({
   slides: z.array(z.object({
@@ -209,6 +341,14 @@ export const regeneratedSlideTextSchema = z.object({
   notes: slideNotesSchema.optional(),
 }).strict()
 
+export const addedSlidesSchema = z.object({
+  slides: z.array(z.object({
+    title: slideContentSchema.shape.title,
+    bullets: z.array(trimmedString(1, LIMITS.bulletCharacters)).min(3).max(5),
+    imagePrompt: trimmedString(1, LIMITS.imagePromptCharacters),
+  }).strict()).min(1).max(10),
+}).strict()
+
 export const regeneratedImagePromptSchema = z.object({
   imagePrompt: trimmedString(1, LIMITS.imagePromptCharacters),
 }).strict()
@@ -220,7 +360,43 @@ const paletteSchema = z.object({
   muted: z.string(),
 }).strict()
 
+const themeTokensSchema = z.object({
+  canvasBackground: z.string(),
+  surface: z.string(),
+  surfaceElevated: z.string(),
+  primaryText: z.string(),
+  secondaryText: z.string(),
+  mutedText: z.string(),
+  accent: z.string(),
+  accentSecondary: z.string(),
+  accentSoft: z.string(),
+  border: z.string(),
+  shadow: z.string(),
+  headingFont: z.string(),
+  bodyFont: z.string(),
+  headingScale: z.number(),
+  bodyScale: z.number(),
+  headingWeight: z.number(),
+  lineHeight: z.number(),
+  radius: z.number(),
+  spacing: z.number(),
+  card: z.object({ borderWidth: z.number(), borderEdge: z.enum(["all", "top"]) }).strict(),
+  decoration: z.enum(["bar", "rule", "dots", "band", "duo", "square", "none"]),
+  divider: z.enum(["none", "line", "accent"]).optional(),
+  letterSpacing: z.number().optional(),
+  accentTertiary: z.string().optional(),
+  highlight: z.string().optional(),
+  sizes: z.object({ title: z.number(), subtitle: z.number(), body: z.number() }).strict().optional(),
+  imageTreatment: z.object({
+    radius: z.number(),
+    borderWidth: z.number(),
+    borderColor: z.string(),
+    shadow: z.string(),
+  }).strict(),
+}).strict()
+
 export const slideThemeSchema = z.object({
+  tokens: themeTokensSchema,
   name: themeNameSchema,
   backgroundClass: z.string(),
   textClass: z.string(),
@@ -261,6 +437,8 @@ export const slideThemeSchema = z.object({
 export const artifactMetaSchema = z.object({
   status: z.enum(["ready", "loading", "error"]).optional(),
   error: z.string().nullable().optional(),
+  lastCommandId: slideIdSchema.optional(),
+  recentCommandIds: z.array(slideIdSchema).max(20).optional(),
   lastAction: z.enum([
     "create", "update", "regenerate", "manual-edit", "export", "undo", "redo",
   ]).nullable().optional(),
@@ -271,6 +449,11 @@ const slidesArtifactStateSchema = z.object({
   past: z.array(slideDeckSchema).max(LIMITS.snapshotCount).optional(),
   future: z.array(slideDeckSchema).max(LIMITS.snapshotCount).optional(),
   history: z.array(slideDeckSchema).max(LIMITS.snapshotCount).optional(),
+  trash: z.array(z.object({
+    slide: slideSchema,
+    index: z.number().int().min(0),
+    deletedAt: z.string().datetime(),
+  }).strict()).max(LIMITS.trashCount).optional(),
 }).strict()
 
 export const slidesArtifactSchema = z.object({
@@ -288,6 +471,12 @@ export const generatePresentationRequestSchema = z.object({
   topic: trimmedString(1, LIMITS.topicCharacters),
   audience: trimmedString(1, LIMITS.audienceCharacters).optional(),
   tone: trimmedString(1, LIMITS.toneCharacters).optional(),
+  language: z.enum(["tr", "en"]).optional(),
+  slideCount: z.number().int().min(LIMITS.generatedSlidesMinimum).max(LIMITS.generatedSlidesMaximum).optional(),
+  themeName: themeNameSchema.optional(),
+  customThemeId: documentIdSchema.optional(),
+  visualStyle: trimmedString(1, LIMITS.visualStyleCharacters).optional(),
+  instructions: trimmedString(1, LIMITS.instructionsCharacters).optional(),
 }).strict()
 
 export const regenerateSlideRequestSchema = z.object({
@@ -305,6 +494,8 @@ export const documentUpdateRequestSchema = z.object({
   tone: trimmedString(1, LIMITS.toneCharacters).optional(),
   aspectRatio: z.literal("16:9").optional(),
   themeName: themeNameSchema.optional(),
+  /** null removes the custom theme; omitted keeps it. */
+  customTheme: customThemeSchema.nullable().optional(),
   slides: z.array(slideSchema).max(LIMITS.slideCount)
     .refine(uniqueSlideIds, "Duplicate slide IDs are not allowed"),
   meta: deckMetaSchema.optional(),
@@ -324,6 +515,8 @@ export const createDocumentRequestSchema = z.object({
 
 export const chatRequestSchema = z.object({
   text: trimmedString(1, LIMITS.chatMessageCharacters),
+  commandId: slideIdSchema.optional(),
+  activeSlideId: slideIdSchema.optional(),
 }).strict()
 
 export const imageGenerationRequestSchema = z.object({
@@ -386,6 +579,9 @@ export const chatCommandSchema = z.discriminatedUnion("type", [
 
 export { updateAllTitlesSchema }
 
+export type CustomTheme = z.infer<typeof customThemeSchema>
+export type CustomThemeInput = z.infer<typeof customThemeInputSchema>
+export type ThemeFont = z.infer<typeof themeFontSchema>
 export type Slide = z.infer<typeof slideSchema>
 export type SlideDeck = z.infer<typeof slideDeckSchema>
 export type SlideLayout = z.infer<typeof slideLayoutSchema>

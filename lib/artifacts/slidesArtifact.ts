@@ -7,6 +7,7 @@ import {
   themeNameSchema,
 } from "@/server/validation/schemas"
 import { LIMITS } from "@/server/validation/limits"
+import { customThemeSchema } from "@/server/validation/schemas"
 import { canonicalizeDeck, canonicalizeSlide } from "@/lib/presentation/canonical"
 
 type LegacyDocument = {
@@ -29,11 +30,11 @@ function asRecord(value: unknown): UnknownRecord | null {
 function normalizeMeta(input: unknown): DeckMeta | undefined {
   const record = asRecord(input)
   if (!record) return undefined
-  const candidate = {
-    ...(typeof record.topic === "string" && record.topic.trim() ? { topic: record.topic.trim() } : {}),
-    ...(typeof record.audience === "string" && record.audience.trim() ? { audience: record.audience.trim() } : {}),
-    ...(typeof record.tone === "string" && record.tone.trim() ? { tone: record.tone.trim() } : {}),
-  }
+  // Every field the meta schema knows, so creation choices survive a reload.
+  const candidate = Object.fromEntries(Object.keys(deckMetaSchema.shape).flatMap((key) => {
+    const value = record[key]
+    return typeof value === "string" && value.trim() ? [[key, value.trim()]] : []
+  }))
   const parsed = deckMetaSchema.safeParse(candidate)
   return parsed.success && Object.keys(parsed.data).length ? parsed.data : undefined
 }
@@ -132,10 +133,39 @@ export function normalizeSlidesArray(input: unknown): { slides: Slide[]; changed
   return { slides, changed }
 }
 
+export type TrashEntry = {
+  slide: Slide
+  /** Zero-based position the slide had when it was deleted. */
+  index: number
+  deletedAt: string
+}
+
 export type SlidesState = {
   deck: SlideDeck
   past: SlideDeck[]
   future: SlideDeck[]
+  /** Deleted slides, newest first. An entry is "deleted" while its ID is absent from the deck. */
+  trash?: TrashEntry[]
+}
+
+/** An invalid stored theme is dropped; the deck then uses its built-in theme. */
+function normalizeCustomTheme(input: unknown) {
+  const parsed = customThemeSchema.safeParse(input)
+  return parsed.success ? { customTheme: parsed.data } : {}
+}
+
+function normalizeTrash(input: unknown): TrashEntry[] {
+  if (!Array.isArray(input)) return []
+  return input.flatMap((value) => {
+    const record = asRecord(value)
+    const slide = record ? normalizeSlidesArray([record.slide]).slides[0] : undefined
+    if (!record || !slide) return []
+    return [{
+      slide,
+      index: typeof record.index === "number" && record.index >= 0 ? Math.floor(record.index) : 0,
+      deletedAt: typeof record.deletedAt === "string" ? record.deletedAt : new Date(0).toISOString(),
+    }]
+  }).slice(0, LIMITS.trashCount)
 }
 
 function normalizeSnapshot(input: unknown, fallback: Omit<SlideDeck, "slides">): SlideDeck | null {
@@ -152,6 +182,7 @@ function normalizeSnapshot(input: unknown, fallback: Omit<SlideDeck, "slides">):
     aspectRatio: "16:9",
     slides: normalized.slides,
     themeName: normalizeTheme(record.themeName ?? fallback.themeName),
+    ...normalizeCustomTheme(record.customTheme),
     meta: normalizeMeta(record.meta) ?? fallback.meta,
   })
 }
@@ -174,6 +205,7 @@ export function extractSlidesStateFromDoc(doc: LegacyDocument): {
         : doc.title,
       slides: normalized.slides,
       themeName: normalizeTheme(deckRecord?.themeName ?? doc.themeName),
+      ...normalizeCustomTheme(deckRecord?.customTheme),
       meta: normalizeMeta(deckRecord?.meta),
       ...(typeof deckRecord?.subtitle === "string" ? { subtitle: deckRecord.subtitle } : {}),
       ...(typeof deckRecord?.language === "string" ? { language: deckRecord.language } : {}),
@@ -190,6 +222,8 @@ export function extractSlidesStateFromDoc(doc: LegacyDocument): {
     const futureSource = Array.isArray(stateRecord?.future) ? stateRecord.future : []
     const past = pastSource.map((entry) => normalizeSnapshot(entry, fallback)).filter((entry): entry is SlideDeck => entry !== null)
     const future = futureSource.map((entry) => normalizeSnapshot(entry, fallback)).filter((entry): entry is SlideDeck => entry !== null)
+    const trash = normalizeTrash(stateRecord?.trash)
+    const artifactMeta = asRecord(artifactRecord?.meta)
     const artifact: SlidesArtifact = {
       id: doc.id,
       type: "slides",
@@ -197,14 +231,25 @@ export function extractSlidesStateFromDoc(doc: LegacyDocument): {
       version: typeof artifactRecord?.version === "number" && artifactRecord.version > 0
         ? Math.floor(artifactRecord.version)
         : 1,
-      state: { deck, past, future },
-      meta: { status: "ready" },
+      state: { deck, past, future, ...(trash.length ? { trash } : {}) },
+      meta: {
+        status: "ready",
+        ...(typeof artifactMeta?.lastCommandId === "string" ? { lastCommandId: artifactMeta.lastCommandId } : {}),
+        ...(Array.isArray(artifactMeta?.recentCommandIds)
+          ? { recentCommandIds: artifactMeta.recentCommandIds.filter((value): value is string => typeof value === "string").slice(-20) }
+          : {}),
+      },
       ...(typeof artifactRecord?.createdAt === "string" ? { createdAt: artifactRecord.createdAt } : {}),
       ...(typeof artifactRecord?.updatedAt === "string" ? { updatedAt: artifactRecord.updatedAt } : {}),
     }
 
     return {
-      state: { deck, past: past.slice(0, LIMITS.snapshotCount), future: future.slice(0, LIMITS.snapshotCount) },
+      state: {
+        deck,
+        past: past.slice(0, LIMITS.snapshotCount),
+        future: future.slice(0, LIMITS.snapshotCount),
+        ...(trash.length ? { trash } : {}),
+      },
       artifact,
       normChanged: normalized.changed,
     }
@@ -234,6 +279,7 @@ export function buildSlidesArtifactEnvelope(args: {
   prevArtifact?: SlidesArtifact | null
   bumpVersion?: boolean
   lastAction?: ArtifactMeta["lastAction"]
+  commandId?: string
 }) {
   const now = new Date().toISOString()
   const previousVersion = typeof args.prevArtifact?.version === "number" ? args.prevArtifact.version : 1
@@ -246,6 +292,13 @@ export function buildSlidesArtifactEnvelope(args: {
       status: "ready",
       lastAction: args.lastAction ?? "update",
       error: null,
+      ...(args.commandId ? {
+        lastCommandId: args.commandId,
+        recentCommandIds: [...new Set([...(args.prevArtifact?.meta?.recentCommandIds ?? []), args.commandId])].slice(-20),
+      } : {
+        ...(args.prevArtifact?.meta?.lastCommandId ? { lastCommandId: args.prevArtifact.meta.lastCommandId } : {}),
+        ...(args.prevArtifact?.meta?.recentCommandIds ? { recentCommandIds: args.prevArtifact.meta.recentCommandIds.slice(-20) } : {}),
+      }),
     },
     state: {
       deck: canonicalizeDeck({
@@ -257,6 +310,7 @@ export function buildSlidesArtifactEnvelope(args: {
       }),
       past: args.state.past,
       future: args.state.future,
+      ...(args.state.trash?.length ? { trash: args.state.trash } : {}),
     },
     updatedAt: now,
   }
@@ -265,19 +319,71 @@ export function buildSlidesArtifactEnvelope(args: {
 
 export function pushSnapshot(state: SlidesState, snapshot: SlideDeck) {
   const past = [snapshot, ...state.past].slice(0, LIMITS.snapshotCount)
-  return { ...state, past, future: [] }
+  const kept = new Set(state.deck.slides.map((slide) => slide.id))
+  const deletedAt = new Date().toISOString()
+  const removed: TrashEntry[] = snapshot.slides.flatMap((slide, index) =>
+    kept.has(slide.id) ? [] : [{ slide, index, deletedAt }]
+  )
+  const removedIds = new Set(removed.map((entry) => entry.slide.id))
+  const trash = [...removed, ...(state.trash ?? []).filter((entry) => !removedIds.has(entry.slide.id))]
+    .slice(0, LIMITS.trashCount)
+  return { ...state, past, future: [], ...(trash.length ? { trash } : {}) }
 }
 
-export function undoState(state: SlidesState) {
+/**
+ * Deleted slides that can still be brought back, newest first. The trash is
+ * authoritative; undo/redo snapshots cover documents saved before it existed.
+ */
+export function deletedSlides(state: SlidesState): TrashEntry[] {
+  const seen = new Set(state.deck.slides.map((slide) => slide.id))
+  const fromSnapshots = [...state.past, ...state.future].flatMap((snapshot) =>
+    snapshot.slides.map((slide, index) => ({ slide, index, deletedAt: new Date(0).toISOString() }))
+  )
+  return [...(state.trash ?? []), ...fromSnapshots].filter((entry) => {
+    if (seen.has(entry.slide.id)) return false
+    seen.add(entry.slide.id)
+    return true
+  })
+}
+
+export function undoState(state: SlidesState): SlidesState {
   if (!state.past.length) return state
   const [previous, ...past] = state.past
   const future = [state.deck, ...state.future].slice(0, LIMITS.snapshotCount)
-  return { deck: previous, past, future }
+  return { ...state, deck: previous, past, future }
 }
 
-export function redoState(state: SlidesState) {
+export function redoState(state: SlidesState): SlidesState {
   if (!state.future.length) return state
   const [next, ...future] = state.future
   const past = [state.deck, ...state.past].slice(0, LIMITS.snapshotCount)
-  return { deck: next, past, future }
+  return { ...state, deck: next, past, future }
+}
+
+function comparable(deck: SlideDeck) {
+  return JSON.stringify(deck, (key, value) => {
+    if (key === "imageUrl" || value === "" ) return undefined
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)))
+    }
+    return value
+  })
+}
+
+function imageUrls(deck: SlideDeck) {
+  return deck.slides.flatMap((slide) => [
+    [slide.id, slide.imageUrl] as const,
+    ...(slide.elements ?? []).filter((element) => element.type === "image")
+      .map((element) => [`${slide.id}/${element.id}`, element.imageUrl] as const),
+  ])
+}
+
+/**
+ * True when a save only fills in freshly generated images. Such saves are not a
+ * user edit and must not take an undo step or discard redo history.
+ */
+export function isImageHydrationOnly(previous: SlideDeck, next: SlideDeck) {
+  if (comparable(previous) !== comparable(next)) return false
+  const before = new Map(imageUrls(previous))
+  return imageUrls(next).every(([key, url]) => !before.get(key) || before.get(key) === url)
 }

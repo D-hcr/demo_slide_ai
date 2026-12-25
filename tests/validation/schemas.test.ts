@@ -7,7 +7,7 @@ import {
 } from "../../server/validation/schemas"
 import { LIMITS } from "../../server/validation/limits"
 import { defaultTheme } from "../../lib/slideThemes"
-import { extractSlidesStateFromDoc } from "../../lib/artifacts/slidesArtifact"
+import { buildSlidesArtifactEnvelope, extractSlidesStateFromDoc } from "../../lib/artifacts/slidesArtifact"
 
 const documentId = "123e4567-e89b-42d3-a456-426614174000"
 const validSlide = {
@@ -118,5 +118,22 @@ describe("runtime schemas", () => {
     const second = extractSlidesStateFromDoc(legacyDocument).state.deck.slides.map((slide) => slide.id)
     expect(first).toEqual(["legacy-slide-1", "same", "same-duplicate-3"])
     expect(second).toEqual(first)
+  })
+
+  it("preserves the last command id for idempotent chat replays", () => {
+    const content = buildSlidesArtifactEnvelope({
+      docId: documentId,
+      title: validDeck.title,
+      themeName: validDeck.themeName,
+      state: { deck: validDeck, past: [], future: [] },
+      commandId: "cmd-123",
+    })
+    const extracted = extractSlidesStateFromDoc({
+      id: documentId,
+      title: validDeck.title,
+      themeName: validDeck.themeName,
+      content,
+    })
+    expect(extracted.artifact?.meta?.lastCommandId).toBe("cmd-123")
   })
 })

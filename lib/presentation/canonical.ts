@@ -68,10 +68,8 @@ function textElement(args: {
   return {
     ...elementBase(args.id, "text", args.box, args.zIndex ?? 2),
     text: args.text,
-    fontFamily: "Inter",
     fontSize: args.fontSize,
     fontWeight: args.fontWeight ?? 500,
-    lineHeight: 1.12,
     alignment: args.alignment ?? "left",
     padding: 0,
   }
@@ -85,10 +83,8 @@ function listElement(
   return {
     ...elementBase(id, "list", box, 2),
     items,
-    fontFamily: "Inter",
     fontSize: 26,
     fontWeight: 450,
-    lineHeight: 1.3,
     padding: 6,
   }
 }
@@ -105,7 +101,6 @@ function imageElement(
     ...(slide.imageUrl ? { imageUrl: slide.imageUrl } : {}),
     crop: { objectFit: "cover", zoom: 1, focalX: 0.5, focalY: 0.5 },
     altText: slide.visualBrief || slide.title,
-    radius: 22,
   }
 }
 
@@ -117,17 +112,17 @@ export function buildDefaultElements(slide: Slide, idFactory?: IdFactory): Prese
   const subtitle = slide.subtitle || ""
   const bullets = (slide.bullets ?? []).filter((item) => item.trim())
 
+  const overlay = (): PresentationElement =>
+    elementBase(nextId("overlay"), "shape", { x: 0, y: 0, width: 1, height: 1 }, 1)
+
   if (layout === "title-cover" || layout === "section-divider") {
     return [
       imageElement(nextId("image"), slide, { x: 0, y: 0, width: 1, height: 1 }, 0),
-      {
-        ...elementBase(nextId("overlay"), "shape", { x: 0, y: 0, width: 1, height: 1 }, 1),
-        backgroundColor: "rgba(3,7,18,0.58)",
-      },
+      overlay(),
       textElement({
         id: nextId("title"),
         text: title,
-        box: { x: 0.08, y: 0.28, width: 0.72, height: 0.2 },
+        box: { x: 0.08, y: 0.28, width: 0.72, height: 0.22 },
         fontSize: 58,
         fontWeight: 800,
         zIndex: 3,
@@ -135,29 +130,26 @@ export function buildDefaultElements(slide: Slide, idFactory?: IdFactory): Prese
       ...(subtitle ? [textElement({
         id: nextId("subtitle"),
         text: subtitle,
-        box: { x: 0.08, y: 0.52, width: 0.62, height: 0.12 },
+        box: { x: 0.08, y: 0.54, width: 0.62, height: 0.12 },
         fontSize: 28,
         zIndex: 3,
       })] : []),
-    ].map((element) => ({ ...element, color: element.type === "text" ? "#ffffff" : element.color }))
+    ]
   }
 
   if (layout === "full-image") {
     return [
       imageElement(nextId("image"), slide, { x: 0, y: 0, width: 1, height: 1 }, 0),
-      {
-        ...elementBase(nextId("overlay"), "shape", { x: 0, y: 0, width: 1, height: 1 }, 1),
-        backgroundColor: "rgba(3,7,18,0.52)",
-      },
-      { ...textElement({ id: nextId("title"), text: title, box: { x: 0.07, y: 0.13, width: 0.72, height: 0.18 }, fontSize: 52, fontWeight: 800, zIndex: 3 }), color: "#ffffff" },
-      { ...listElement(nextId("list"), bullets, { x: 0.08, y: 0.38, width: 0.54, height: 0.42 }), color: "#ffffff", zIndex: 3 },
+      overlay(),
+      textElement({ id: nextId("title"), text: title, box: { x: 0.07, y: 0.12, width: 0.72, height: 0.2 }, fontSize: 52, fontWeight: 800, zIndex: 3 }),
+      { ...listElement(nextId("list"), bullets, { x: 0.07, y: 0.38, width: 0.6, height: 0.5 }), zIndex: 3 },
     ]
   }
 
   const titleElement = textElement({
     id: nextId("title"),
     text: title,
-    box: { x: 0.07, y: 0.07, width: 0.86, height: 0.14 },
+    box: { x: 0.07, y: 0.08, width: 0.86, height: 0.16 },
     fontSize: 48,
     fontWeight: 800,
   })
@@ -165,33 +157,42 @@ export function buildDefaultElements(slide: Slide, idFactory?: IdFactory): Prese
   if (["agenda", "summary", "questions-closing"].includes(layout)) {
     return [
       titleElement,
-      listElement(nextId("list"), bullets, { x: 0.12, y: 0.28, width: 0.76, height: 0.58 }),
+      listElement(nextId("list"), bullets, { x: 0.1, y: 0.29, width: 0.8, height: 0.62 }),
     ]
   }
+
+  const card = (id: string, box: Pick<PresentationElement, "x" | "y" | "width" | "height">) =>
+    elementBase(id, "shape", box, 0)
 
   if (layout === "comparison") {
     const midpoint = Math.max(1, Math.ceil(bullets.length / 2))
     return [
       titleElement,
-      { ...elementBase(nextId("left-card"), "shape", { x: 0.07, y: 0.27, width: 0.4, height: 0.58 }, 0), backgroundColor: "#dbeafe", radius: 22 },
-      { ...elementBase(nextId("right-card"), "shape", { x: 0.53, y: 0.27, width: 0.4, height: 0.58 }, 0), backgroundColor: "#ffedd5", radius: 22 },
-      listElement(nextId("left-list"), bullets.slice(0, midpoint), { x: 0.1, y: 0.32, width: 0.34, height: 0.48 }),
-      listElement(nextId("right-list"), bullets.slice(midpoint), { x: 0.56, y: 0.32, width: 0.34, height: 0.48 }),
+      card(nextId("left-card"), { x: 0.07, y: 0.29, width: 0.42, height: 0.6 }),
+      card(nextId("right-card"), { x: 0.51, y: 0.29, width: 0.42, height: 0.6 }),
+      listElement(nextId("left-list"), bullets.slice(0, midpoint), { x: 0.09, y: 0.33, width: 0.38, height: 0.52 }),
+      listElement(nextId("right-list"), bullets.slice(midpoint), { x: 0.53, y: 0.33, width: 0.38, height: 0.52 }),
     ]
   }
 
   if (["timeline", "process", "cards-grid"].includes(layout)) {
-    const items = bullets.slice(0, 5)
-    const count = Math.max(1, items.length)
-    const cardWidth = Math.min(0.25, 0.82 / count)
-    const gap = count > 1 ? (0.84 - cardWidth * count) / (count - 1) : 0
+    // Up to three cards share a row; four or five wrap so the text stays readable.
+    const items = bullets.slice(0, 6)
+    const columns = items.length === 4 ? 2 : Math.min(3, Math.max(1, items.length))
+    const rows = Math.max(1, Math.ceil(items.length / columns))
+    const gap = 0.02
+    const width = (0.86 - gap * (columns - 1)) / columns
+    // A single row does not need the full height; shorter cards avoid large empty boxes.
+    const area = rows === 1 ? 0.44 : 0.62
+    const height = (area - gap * 1.5 * (rows - 1)) / rows
     return [
       titleElement,
       ...items.flatMap((item, itemIndex) => {
-        const x = 0.08 + itemIndex * (cardWidth + gap)
+        const x = 0.07 + (itemIndex % columns) * (width + gap)
+        const y = (rows === 1 ? 0.34 : 0.29) + Math.floor(itemIndex / columns) * (height + gap * 1.5)
         return [
-          { ...elementBase(nextId(`card-${itemIndex}`), "shape", { x, y: 0.31, width: cardWidth, height: 0.43 }, 0), backgroundColor: itemIndex % 2 ? "#f1f5f9" : "#e0f2fe", radius: 18 },
-          textElement({ id: nextId(`step-${itemIndex}`), text: item, box: { x: x + 0.02, y: 0.36, width: cardWidth - 0.04, height: 0.33 }, fontSize: 22, fontWeight: 600 }),
+          card(nextId(`card-${itemIndex}`), { x, y, width, height }),
+          textElement({ id: nextId(`step-${itemIndex}`), text: item, box: { x: x + 0.018, y: y + 0.03, width: width - 0.036, height: height - 0.05 }, fontSize: 26, fontWeight: 600 }),
         ]
       }),
     ]
@@ -204,14 +205,12 @@ export function buildDefaultElements(slide: Slide, idFactory?: IdFactory): Prese
         ...textElement({
           id: nextId(`stat-${itemIndex}`),
           text: item,
-          box: { x: 0.09 + (itemIndex % 2) * 0.46, y: 0.29 + Math.floor(itemIndex / 2) * 0.28, width: 0.36, height: 0.2 },
+          box: { x: 0.07 + (itemIndex % 2) * 0.44, y: 0.29 + Math.floor(itemIndex / 2) * 0.31, width: 0.42, height: 0.28 },
           fontSize: 30,
           fontWeight: 800,
           alignment: "center",
         }),
         type: "stat" as const,
-        backgroundColor: itemIndex % 2 ? "#ffedd5" : "#dbeafe",
-        radius: 20,
         padding: 18,
       })),
     ]
@@ -221,22 +220,20 @@ export function buildDefaultElements(slide: Slide, idFactory?: IdFactory): Prese
     return [
       titleElement,
       {
-        ...textElement({ id: nextId("quote"), text: bullets.join("\n"), box: { x: 0.14, y: 0.3, width: 0.72, height: 0.4 }, fontSize: 34, fontWeight: 600, alignment: "center" }),
+        ...textElement({ id: nextId("quote"), text: bullets.join("\n"), box: { x: 0.12, y: 0.31, width: 0.76, height: 0.54 }, fontSize: 34, fontWeight: 600, alignment: "center" }),
         type: "quote" as const,
-        backgroundColor: "#f1f5f9",
-        radius: 24,
         padding: 28,
       },
     ]
   }
 
   const imageFirst = layout === "image-text"
-  const textX = imageFirst ? 0.55 : 0.07
-  const imageX = imageFirst ? 0.06 : 0.57
+  const textX = imageFirst ? 0.51 : 0.07
+  const imageX = imageFirst ? 0.07 : 0.57
   const elements: PresentationElement[] = [
     titleElement,
-    listElement(nextId("list"), bullets, { x: textX, y: 0.27, width: 0.38, height: 0.58 }),
-    imageElement(nextId("image"), slide, { x: imageX, y: 0.27, width: 0.37, height: 0.58 }),
+    listElement(nextId("list"), bullets, { x: textX, y: 0.29, width: 0.42, height: 0.6 }),
+    imageElement(nextId("image"), slide, { x: imageX, y: 0.29, width: 0.36, height: 0.6 }),
   ]
 
   return elements
@@ -266,25 +263,78 @@ export function canonicalizeSlide(slide: Slide, idFactory?: IdFactory): Slide {
   }
 }
 
+/** The element that renders the slide title: an exact match, else the largest top text. */
+export function findTitleElement(slide: Slide) {
+  const texts = (slide.elements ?? []).filter((element) => element.type === "text")
+  return texts.find((element) => element.text === slide.title)
+    ?? [...texts].sort((left, right) => (right.fontSize ?? 0) - (left.fontSize ?? 0) || left.y - right.y)
+      .find((element) => element.text !== slide.subtitle && !slide.bullets.includes(element.text ?? ""))
+}
+
+/** Changes the title and only the element that shows it. */
+export function setSlideTitle(slide: Slide, title: string): Slide {
+  const titleId = findTitleElement(slide)?.id
+  return {
+    ...slide,
+    title,
+    ...(slide.elements
+      ? { elements: slide.elements.map((element) => element.id === titleId ? { ...element, text: title } : element) }
+      : {}),
+  }
+}
+
+function sameItems(left: string[], right: string[]) {
+  return left.length === right.length && left.every((item, index) => item === right[index])
+}
+
 export function synchronizeSlideElements(previous: Slide, updated: Slide): Slide {
-  let titleUpdated = false
+  const titleId = findTitleElement(previous)?.id
+  const bulletsChanged = !sameItems(previous.bullets, updated.bullets)
+  const imageChanged = previous.imagePrompt !== updated.imagePrompt || previous.imageUrl !== updated.imageUrl
+  const elements = previous.elements ?? []
+  const lists = elements.filter((element) => element.type === "list")
+  // One card/step/stat element per bullet: keep them aligned with the new bullets.
+  const itemElements = elements.filter((element) =>
+    element.type !== "list" && element.text !== undefined && element.id !== titleId
+    && previous.bullets.includes(element.text))
+
+  if (bulletsChanged && itemElements.length && itemElements.length !== updated.bullets.length) {
+    const rebuilt = buildDefaultElements(updated)
+    const image = elements.find((element) => element.type === "image")
+    return canonicalizeSlide({
+      ...updated,
+      elements: rebuilt.map((element) => element.type === "image" && image ? { ...image, imagePrompt: updated.imagePrompt } : element),
+    })
+  }
+
+  let listOffset = 0
   return canonicalizeSlide({
     ...updated,
-    elements: (previous.elements ?? []).map((element) => {
-      if (element.type === "list") return { ...element, items: updated.bullets }
+    elements: elements.map((element) => {
+      if (element.type === "list") {
+        if (!bulletsChanged) return element
+        const size = Math.ceil(updated.bullets.length / lists.length)
+        const items = updated.bullets.slice(listOffset, listOffset + size)
+        listOffset += size
+        return { ...element, items }
+      }
       if (element.type === "image") {
+        if (!imageChanged) return element
         return {
           ...element,
           imagePrompt: updated.imagePrompt,
-          ...(updated.imageUrl ? { imageUrl: updated.imageUrl } : { imageUrl: undefined }),
+          imageFallback: false,
+          hidden: false,
+          imageUrl: updated.imageUrl,
           altText: element.altText || updated.visualBrief || updated.title,
         }
       }
-      if (element.type === "text" && !titleUpdated && element.text === previous.title) {
-        titleUpdated = true
-        return { ...element, text: updated.title }
+      if (element.id === titleId) return { ...element, text: updated.title }
+      if (element.type === "text" && previous.subtitle && element.text === previous.subtitle) {
+        return { ...element, text: updated.subtitle ?? "" }
       }
-      return element
+      const position = bulletsChanged ? previous.bullets.indexOf(element.text ?? "") : -1
+      return position >= 0 ? { ...element, text: updated.bullets[position] } : element
     }),
   })
 }
@@ -362,6 +412,7 @@ export function buildDocumentUpdatePayload(deck: SlideDeck, version: number) {
     aspectRatio: PRESENTATION_ASPECT_RATIO,
     slides,
     themeName: deck.themeName,
+    customTheme: deck.customTheme ?? null,
     ...(cleanMeta(deck.meta) ? { meta: cleanMeta(deck.meta) } : {}),
   }
 }

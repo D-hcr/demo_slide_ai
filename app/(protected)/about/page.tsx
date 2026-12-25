@@ -2,8 +2,8 @@ import AboutContent from "@/components/about/AboutContent"
 
 export default function AboutPage() {
   return (
-    <div className="h-full w-full">
-      <div className="max-w-4xl mx-auto p-8">
+    <div className="app-page">
+      <div className="mx-auto max-w-4xl">
         <AboutContent />
       </div>
     </div>

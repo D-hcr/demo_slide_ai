@@ -197,6 +197,66 @@ describe("chat AI persistence integrity", () => {
     expect(transactionMock).toHaveBeenCalledTimes(1)
   })
 
+  it("rejects a duplicate in-flight AI job before a second provider call", async () => {
+    const document = {
+      id: documentId,
+      title: "New Presentation",
+      content: [],
+      themeName: "Default",
+      updatedAt: new Date(0),
+      version: 1,
+    }
+    selectMock.mockReset()
+    selectMock.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [document],
+          orderBy: () => ({ limit: async () => [] }),
+        }),
+      }),
+    }))
+    let release!: (value: { assistantText: string; updatedDeck: typeof updatedDeck }) => void
+    runDeckChatCommandMock.mockImplementation(() => new Promise((resolve) => { release = resolve }))
+
+    const first = request()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const duplicate = await request()
+    expect(duplicate.status).toBe(409)
+    await expect(duplicate.json()).resolves.toMatchObject({
+      error: { code: "AI_JOB_IN_PROGRESS" },
+    })
+    expect(runDeckChatCommandMock).toHaveBeenCalledTimes(1)
+
+    release({ assistantText: "Presentation created.", updatedDeck })
+    await expect(first).resolves.toMatchObject({ status: 200 })
+  })
+
+  it("retries invalid AI output on the same document without duplicating the message pair", async () => {
+    runDeckChatCommandMock.mockRejectedValueOnce(new AiError("AI_RESPONSE_INVALID", { retryable: true }))
+    selectMock
+      .mockReturnValueOnce({
+        from: () => ({ where: () => ({ limit: async () => [{
+          id: documentId, title: "New Presentation", content: [], themeName: "Default",
+          updatedAt: new Date(0), version: 1,
+        }] }) }),
+      })
+      .mockReturnValueOnce({
+        from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }),
+      })
+
+    const failed = await request()
+    expect(failed.status).toBe(502)
+    expect(transactionMock).not.toHaveBeenCalled()
+    await expect(failed.json()).resolves.toMatchObject({
+      error: { code: "AI_RESPONSE_INVALID", message: "AI response could not be validated. Please retry." },
+    })
+    const retry = await request()
+    expect(retry.status).toBe(200)
+    await expect(retry.json()).resolves.toMatchObject({ deck: { id: documentId, version: 2 } })
+    expect(committed).toEqual({ roles: ["user", "assistant"], version: 2, documentUpdates: 1 })
+    expect(transactionMock).toHaveBeenCalledOnce()
+  })
+
   it.each([
     ["user message insert", "user-insert"],
     ["document update", "document-update"],

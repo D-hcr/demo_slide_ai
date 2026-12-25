@@ -100,6 +100,27 @@ describe("bounded AI execution", () => {
     await expect(execute(providerFrom('{"value":"ok"}'))).resolves.toEqual({ value: "ok" })
   })
 
+  it.each(['```json\n{"value":"ok"}\n```', 'Result:\n{"value":"ok"}\nDone.', '{"value":"ok"}\nDone.'])(
+    "unwraps one complete JSON object", (response) => {
+      expect(parseAiResponse(response, schema, 256)).toEqual({ value: "ok" })
+    },
+  )
+
+  it.each(['Result: [{"value":"ok"}]', 'Result: {"value":"x"} {"value":"y"}'])(
+    "rejects ambiguous wrapped output", (response) => {
+      expect(() => parseAiResponse(response, schema, 256)).toThrow("AI_RESPONSE_INVALID")
+    },
+  )
+
+  it("retries json_validate_failed just once even when transport allows more retries", async () => {
+    const provider = providerFrom(apiError(400, "invalid_request_error", "json_validate_failed"))
+    await expect(execute(provider, { maxRetries: 3 })).rejects.toMatchObject({
+      code: "AI_RESPONSE_INVALID", upstreamStatus: 400, retryable: true,
+      safeMessage: "AI response could not be validated. Please retry.",
+    })
+    expect(provider.complete).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     ["malformed JSON", "not-json", "AI_RESPONSE_INVALID"],
     ["empty response", "", "AI_RESPONSE_INVALID"],
@@ -108,6 +129,37 @@ describe("bounded AI execution", () => {
     ["truncated JSON", '{"value":"cut', "AI_RESPONSE_INVALID"],
   ])("classifies %s", async (_name, response, code) => {
     await expect(execute(providerFrom(response), { maxRetries: 0 })).rejects.toMatchObject({ code })
+  })
+
+  it("logs only safe validation details after a provider 200 response", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    try {
+      await expect(executeAiJson({
+        schema,
+        messages: [{ role: "user", content: "test" }],
+        temperature: 0,
+        provider: providerFrom('{"slides":[{"index":2,"slide":{"type":"content","layout":"wrong"}}]}'),
+        config: { ...config, maxRetries: 0, maxResponseBytes: 1_024 },
+        aiStage: "composer",
+        batchIndex: 2,
+        expectedPlan: [{ index: 6, type: "content", layout: "text-image" }],
+      })).rejects.toMatchObject({ code: "AI_RESPONSE_INVALID" })
+      const events = warning.mock.calls
+        .map(([line]) => typeof line === "string" ? JSON.parse(line) as Record<string, unknown> : null)
+        .filter((event): event is Record<string, unknown> => event?.event === "response_invalid")
+      expect(events[0]).toMatchObject({
+        aiStage: "composer",
+        batchIndex: 2,
+        issueCount: expect.any(Number),
+        firstIssuePath: expect.any(String),
+        firstIssueCode: expect.any(String),
+        expectedPlan: [{ index: 6, type: "content", layout: "text-image" }],
+        receivedPlan: [{ index: 2, type: "content", layout: "wrong" }],
+      })
+      expect(JSON.stringify(events[0])).not.toContain("secret prompt")
+    } finally {
+      warning.mockRestore()
+    }
   })
 
   it("rejects oversized responses before JSON parsing", () => {
@@ -139,6 +191,24 @@ describe("bounded AI execution", () => {
   it("reads standard Retry-After when retry-after-ms is absent", () => {
     expect(classifyProviderError(apiError(429, "tokens", "rate_limit_exceeded")))
       .toMatchObject({ code: "AI_PROVIDER_RATE_LIMITED", retryAfterMs: 1_000 })
+  })
+
+  it("prefers millisecond Retry-After and never trusts an unbounded value", () => {
+    const error = new OpenAI.APIError(
+      429,
+      { type: "tokens", code: "rate_limit_exceeded", message: "safe" },
+      "safe",
+      new Headers({ "retry-after-ms": "2500", "retry-after": "1" }),
+    )
+    expect(classifyProviderError(error)).toMatchObject({ retryAfterMs: 2_500 })
+
+    const huge = new OpenAI.APIError(
+      429,
+      { type: "tokens", code: "rate_limit_exceeded", message: "safe" },
+      "safe",
+      new Headers({ "retry-after-ms": "999999999" }),
+    )
+    expect(classifyProviderError(huge)).toMatchObject({ retryAfterMs: 3_600_000 })
   })
 
   it("retries one HTTP 408 and uses the next successful response", async () => {
@@ -186,6 +256,7 @@ describe("bounded AI execution", () => {
   })
 
   it.each([
+    [400, "invalid_request_error", "json_validate_failed", "AI_RESPONSE_INVALID", true],
     [400, "invalid_request_error", "request_invalid", "AI_PROVIDER_REQUEST_INVALID", false],
     [408, "request_timeout", "request_timeout", "AI_PROVIDER_TIMEOUT", true],
     [404, "invalid_request_error", "model_not_found", "AI_PROVIDER_REQUEST_INVALID", false],

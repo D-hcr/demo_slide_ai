@@ -182,7 +182,8 @@ describe("SSRF-safe image retrieval", () => {
   it("keeps failed generation retryable and never persists before browser decoding", async () => {
     const source = await readFile("components/slides/SlideImage.tsx", "utf8")
     expect(source).toContain('setStatus("failed")')
-    expect(source).toContain("Yeniden dene")
-    expect(source.indexOf("await waitForImage(value.imageUrl)")).toBeLessThan(source.indexOf("onGeneratedRef.current?.(value.imageUrl)"))
+    expect(source).toContain("displayedUrl === failedUrl")
+    expect(source).toContain("Tekrar dene")
+    expect(source.indexOf("await requestGeneratedImage(")).toBeLessThan(source.indexOf("onGeneratedRef.current?.(value.imageUrl)"))
   })
 })

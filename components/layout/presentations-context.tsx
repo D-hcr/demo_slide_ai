@@ -1,25 +1,27 @@
 "use client"
 
-import { createContext, useContext } from "react"
+import { createContext, useContext, type RefObject } from "react"
+import type { Presentation } from "@/components/sidebar/PresentationList"
 
-type PresentationsCtx = {
+/** The deck open in the editor, so the sidebar can change it without losing edits. */
+export type ActiveDeck = {
+  id: string
+  flush: () => Promise<boolean>
+  reload: () => Promise<void>
+}
+
+type PresentationsContextValue = {
+  presentations: Presentation[]
   refreshPresentations: () => Promise<void>
+  activeDeckRef: RefObject<ActiveDeck | null>
 }
 
-const Ctx = createContext<PresentationsCtx | null>(null)
+const PresentationsContext = createContext<PresentationsContextValue | null>(null)
 
-export function PresentationsProvider({
-  value,
-  children,
-}: {
-  value: PresentationsCtx
-  children: React.ReactNode
-}) {
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
-}
+export const PresentationsProvider = PresentationsContext.Provider
 
 export function usePresentations() {
-  const ctx = useContext(Ctx)
-  if (!ctx) throw new Error("usePresentations must be used inside PresentationsProvider")
-  return ctx
+  const value = useContext(PresentationsContext)
+  if (!value) throw new Error("usePresentations must be used within the protected layout")
+  return value
 }

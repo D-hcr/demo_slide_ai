@@ -1,62 +1,79 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import type { PresentationElement } from "@/types/slide"
+import { createPortal } from "react-dom"
+import type { PresentationElement, SlideTheme } from "@/types/slide"
+import { requestGeneratedImage } from "@/lib/image/client"
+import { normalizeImagePrompt } from "@/lib/image/normalization"
+
+type ImageStatus = "idle" | "queued" | "loading" | "ready" | "failed" | "fallback"
+
+/** Small themed artwork shown instead of an empty box. */
+function Illustration({ theme }: { theme: SlideTheme }) {
+  const { accent, accentSecondary, surfaceElevated } = theme.tokens
+  return (
+    <svg viewBox="0 0 160 110" aria-hidden="true" style={{ width: "28%", maxWidth: 96 }}>
+      <rect x="8" y="10" width="144" height="90" rx={Math.min(16, theme.tokens.radius)} fill={surfaceElevated} />
+      <circle cx="116" cy="36" r="12" fill={accentSecondary} />
+      <path d="M22 88 L62 42 L92 76 L108 60 L138 88 Z" fill={accent} opacity="0.85" />
+    </svg>
+  )
+}
 
 type SlideImageProps = {
+  theme: SlideTheme
+  showActions?: boolean
+  /** Where to draw the actions when something (a cover overlay) lies on top of the picture. */
+  actionsHost?: HTMLElement | null
+  /** Fills the whole slide, behind everything else. */
+  cover?: boolean
+  /** The picture gave up its area; only the status strip is left. */
+  compact?: boolean
+  onFailureChange?: (failed: boolean) => void
   imagePrompt: string
   imageUrl?: string
   altText?: string
   crop?: PresentationElement["crop"]
   onGenerated?: (url: string) => void
   onFailed?: () => void
+  onRemoved?: () => void
+  onUseFallback?: () => void
+  fallback?: boolean
   enableAI?: boolean
   seed?: number | string
   className?: string
 }
 
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function waitForImage(url: string, tries = 4, delayMs = 250) {
-  for (let attempt = 0; attempt < tries; attempt += 1) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const image = new Image()
-        image.onload = () => resolve()
-        image.onerror = () => reject(new Error("Image failed to load"))
-        image.src = url
-      })
-      return true
-    } catch {
-      if (attempt < tries - 1) await sleep(delayMs)
-    }
-  }
-  return false
-}
-
-function isAbortError(error: unknown) {
-  if (!(error instanceof Error)) return false
-  return error.name === "AbortError" || error.message.toLowerCase().includes("aborted")
-}
-
 export function SlideImage({
+  theme,
+  showActions = false,
+  actionsHost,
+  cover = false,
+  compact = false,
+  onFailureChange,
   imagePrompt,
   imageUrl,
   altText,
   crop,
   onGenerated,
   onFailed,
+  onRemoved,
+  onUseFallback,
+  fallback = false,
   enableAI = true,
   seed,
   className,
 }: SlideImageProps) {
   const [generatedUrl, setGeneratedUrl] = useState<string>()
-  const [status, setStatus] = useState<"idle" | "loading" | "failed">("idle")
-  const [retryNonce, setRetryNonce] = useState(0)
+  const [status, setStatus] = useState<ImageStatus>(fallback ? "fallback" : "idle")
+  const [failedUrl, setFailedUrl] = useState<string>()
+  const [retry, setRetry] = useState<{ nonce: number; replacedUrl?: string }>()
+  const [fallbackMode, setFallbackMode] = useState(fallback)
+  const [cancelled, setCancelled] = useState(false)
+  const controllerRef = useRef<AbortController | null>(null)
   const onGeneratedRef = useRef(onGenerated)
   const onFailedRef = useRef(onFailed)
+  const prompt = normalizeImagePrompt(imagePrompt)
 
   useEffect(() => {
     onGeneratedRef.current = onGenerated
@@ -71,37 +88,32 @@ export function SlideImage({
     return hash
   }, [imagePrompt, seed])
 
-  const prompt = imagePrompt.trim()
-  const displayedUrl = imageUrl ?? generatedUrl
+  const sourceUrl = retry && retry.replacedUrl === imageUrl ? undefined : imageUrl
+  const displayedUrl = sourceUrl ?? generatedUrl
 
   useEffect(() => {
-    if (!enableAI || !prompt || imageUrl) return
-    const controller = new AbortController()
+    if (!enableAI || prompt.length < 3 || sourceUrl || fallbackMode) return
     let alive = true
+    const controller = new AbortController()
+    controllerRef.current = controller
 
     async function run() {
-      setStatus("loading")
+      setCancelled(false)
+      setStatus("queued")
       setGeneratedUrl(undefined)
       try {
-        const response = await fetch("/api/image/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt, seed: resolvedSeed + retryNonce * 99_991 }),
-          signal: controller.signal,
-        })
-        if (!response.ok) throw new Error("Image generation failed")
-        const value = await response.json() as { imageUrl?: unknown; verified?: unknown }
-        if (typeof value.imageUrl !== "string" || value.verified !== true) {
-          throw new Error("Image response was not verified")
-        }
-        const loaded = await waitForImage(value.imageUrl)
-        if (!loaded) throw new Error("Verified image could not be decoded by the browser")
-        if (!alive || controller.signal.aborted) return
+        const value = await requestGeneratedImage(
+          prompt,
+          resolvedSeed + (retry?.nonce ?? 0) * 99_991,
+          controller.signal,
+          () => { if (alive) setStatus("loading") },
+        )
+        if (!alive) return
         setGeneratedUrl(value.imageUrl)
-        setStatus("idle")
+        setStatus("ready")
         onGeneratedRef.current?.(value.imageUrl)
-      } catch (error) {
-        if (!alive || controller.signal.aborted || isAbortError(error)) return
+      } catch {
+        if (!alive) return
         setStatus("failed")
         onFailedRef.current?.()
       }
@@ -112,32 +124,100 @@ export function SlideImage({
       alive = false
       controller.abort()
     }
-  }, [enableAI, imageUrl, prompt, resolvedSeed, retryNonce])
+  }, [enableAI, fallbackMode, sourceUrl, prompt, resolvedSeed, retry])
 
-  if (status === "loading") {
+  const failed = !fallbackMode && status !== "queued" && status !== "loading"
+    && ((!sourceUrl && status === "failed") || (failedUrl !== undefined && failedUrl === displayedUrl))
+  const onFailureChangeRef = useRef(onFailureChange)
+  useEffect(() => {
+    onFailureChangeRef.current = onFailureChange
+  }, [onFailureChange])
+  useEffect(() => {
+    onFailureChangeRef.current?.(failed)
+  }, [failed])
+
+  const frame = {
+    background: theme.tokens.accentSoft,
+    color: theme.tokens.primaryText,
+    fontFamily: theme.tokens.bodyFont,
+  }
+
+  if (!sourceUrl && !fallbackMode && (status === "queued" || status === "loading")) {
     return (
-      <div className="flex h-full w-full animate-pulse items-center justify-center bg-gradient-to-br from-slate-200 to-blue-100 text-lg font-semibold text-slate-500">
-        Görsel hazırlanıyor…
+      <div className="flex h-full w-full animate-pulse flex-col items-center justify-center gap-3 text-center" style={frame} data-image-state={status}>
+        <Illustration theme={theme} />
+        <div className="text-base font-semibold">{status === "queued" ? "Görsel sırada…" : "Görsel hazırlanıyor…"}</div>
+        <div role="progressbar" aria-label="Görsel yükleniyor" className="h-2 w-2/3 max-w-56 overflow-hidden rounded-full" style={{ background: theme.tokens.surfaceElevated }}>
+          <div className="h-full w-1/2 animate-pulse rounded-full" style={{ background: theme.tokens.accent }} />
+        </div>
+        {showActions ? (
+          <button
+            type="button"
+            className="rounded-full border px-3 py-1.5 text-sm font-semibold"
+            style={{ zoom: "var(--control-scale, 1)", borderColor: theme.tokens.accent, background: theme.tokens.surfaceElevated, color: theme.tokens.primaryText }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation()
+              setCancelled(true)
+              controllerRef.current?.abort()
+            }}
+          >
+            İptal
+          </button>
+        ) : null}
       </div>
     )
   }
 
-  if (!displayedUrl || status === "failed") {
+  if (!displayedUrl || displayedUrl === failedUrl || (!sourceUrl && status === "failed")) {
+    const state: ImageStatus = fallbackMode ? "fallback" : status === "failed" || failedUrl ? "failed" : "idle"
+    const action = (label: string, onClick: () => void) => (
+      <button
+        type="button"
+        className="rounded-full border px-3 py-1.5 text-sm font-semibold"
+        style={{ borderColor: theme.tokens.accent, background: theme.tokens.surfaceElevated, color: theme.tokens.primaryText }}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation()
+          onClick()
+        }}
+      >
+        {label}
+      </button>
+    )
+    const controls = showActions ? (
+      <div className="flex flex-col items-center gap-2" style={{ zoom: "var(--control-scale, 1)" }}>
+        {state === "failed" ? <div className="text-sm font-semibold">{cancelled ? "Görsel iptal edildi" : "Görsel üretilemedi"}</div> : null}
+        <div className="flex flex-wrap justify-center gap-2">
+            {prompt.length >= 3 ? action("Tekrar dene", () => {
+              setFallbackMode(false)
+              setFailedUrl(undefined)
+              setRetry((value) => ({ nonce: (value?.nonce ?? 0) + 1, replacedUrl: imageUrl }))
+            }) : null}
+            {!fallbackMode ? action("Güvenli placeholder kullan", () => {
+              setFallbackMode(true)
+              setStatus("fallback")
+              onUseFallback?.()
+            }) : null}
+            {action("Görseli kaldır", () => onRemoved?.())}
+        </div>
+      </div>
+    ) : null
+    if (compact) {
+      return (
+        <div className="flex h-full w-full items-center justify-end gap-3 whitespace-nowrap" style={{ color: theme.tokens.mutedText, fontFamily: theme.tokens.bodyFont }} data-image-state={state}>
+          {controls}
+        </div>
+      )
+    }
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-gradient-to-br from-slate-100 via-blue-50 to-indigo-100 p-6 text-center text-slate-600">
-        <div className="text-lg font-semibold">Görsel şu anda kullanılamıyor</div>
-        {enableAI && prompt ? (
-          <button
-            type="button"
-            className="rounded-full bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
-            onClick={(event) => {
-              event.stopPropagation()
-              setRetryNonce((value) => value + 1)
-            }}
-          >
-            Yeniden dene
-          </button>
-        ) : null}
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-3 text-center" style={frame} data-image-state={state}>
+        {/* Only a chosen placeholder draws a mark; an empty or cover picture stays a quiet backdrop. */}
+        {state === "fallback" && !cover ? <Illustration theme={theme} /> : null}
+        {controls && actionsHost ? createPortal(
+          <div className="pointer-events-auto flex flex-col items-center gap-2 rounded-xl p-2 shadow-lg" style={frame}>{controls}</div>,
+          actionsHost,
+        ) : controls}
       </div>
     )
   }
@@ -156,7 +236,7 @@ export function SlideImage({
           transform: `scale(${crop?.zoom ?? 1})`,
         }}
         onError={() => {
-          setStatus("failed")
+          setFailedUrl(displayedUrl)
           onFailedRef.current?.()
         }}
       />

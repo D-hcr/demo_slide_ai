@@ -2,47 +2,84 @@
 
 import type { PresentationElement, Slide, SlideTheme } from "@/types/slide"
 import SlideCanvas from "./SlideCanvas"
+import { applyInlineText, removeSlideImage } from "@/lib/presentation/slideEdits"
+import { fitBoxes } from "@/lib/presentation/formatting"
+import { resolveSlideVisuals } from "@/lib/presentation/theming"
 
 export default function ActiveSlideView({
   slide,
   theme,
-  selectedElementId,
+  selectedIds,
   onSelectElement,
   onChange,
+  showGrid,
+  snapToGrid,
+  generateImages = true,
+  toolsHost,
 }: {
   slide: Slide
   theme: SlideTheme
-  selectedElementId: string | null
-  onSelectElement: (id: string | null) => void
+  selectedIds: readonly string[]
+  onSelectElement: (id: string | null, additive?: boolean) => void
   onChange: (updated: Slide) => void
+  showGrid?: boolean
+  snapToGrid?: boolean
+  generateImages?: boolean
+  toolsHost?: HTMLElement | null
 }) {
-  function updateElement(updated: PresentationElement) {
+  function updateElements(updated: PresentationElement[]) {
+    const byId = new Map(updated.map((element) => [element.id, element]))
     onChange({
       ...slide,
-      elements: (slide.elements ?? []).map((element) => element.id === updated.id ? updated : element),
+      elements: (slide.elements ?? []).map((element) => byId.get(element.id) ?? element),
     })
   }
 
   return (
     <SlideCanvas
+      // A picture request belongs to one slide and is cancelled when another one is opened.
+      key={slide.id}
       slide={slide}
       theme={theme}
       interactive
-      selectedElementId={selectedElementId}
+      selectedIds={selectedIds}
       onSelectElement={onSelectElement}
-      onElementChange={updateElement}
-      onElementDelete={(id) => onChange({
+      onElementsChange={updateElements}
+      onElementsDelete={(ids) => onChange({
         ...slide,
-        elements: (slide.elements ?? []).filter((element) => element.id !== id),
+        elements: (slide.elements ?? []).filter((element) => !ids.includes(element.id)),
+      })}
+      toolsHost={toolsHost}
+      onImageCrop={(id, crop) => onChange({
+        ...slide,
+        elements: (slide.elements ?? []).map((element) => element.id === id ? { ...element, crop } : element),
       })}
       onImageGenerated={(id, imageUrl) => {
         const elements = (slide.elements ?? []).map((element) =>
-          element.id === id ? { ...element, imageUrl } : element
+          element.id === id ? { ...element, imageUrl, imageFallback: false } : element
         )
         const primaryImage = elements.find((element) => element.type === "image")
         onChange({ ...slide, elements, imageUrl: primaryImage?.imageUrl })
       }}
-      enableImageGeneration
+      onImageRemoved={(id) => {
+        const updated = removeSlideImage(slide, id)
+        if (updated) onChange(updated)
+      }}
+      onTextCommit={(id, value) => {
+        const updated = applyInlineText(slide, id, value)
+        // Longer text gets a taller box instead of ever smaller letters.
+        if (updated !== slide) onChange(fitBoxes(updated, [id], resolveSlideVisuals(updated, theme).elements))
+      }}
+      onImageFallback={(id) => {
+        const elements = (slide.elements ?? []).map((element) =>
+          element.id === id ? { ...element, imageUrl: undefined, imageFallback: true } : element
+        )
+        const primaryImage = elements.find((element) => element.type === "image")
+        onChange({ ...slide, elements, imageUrl: primaryImage?.imageUrl })
+      }}
+      enableImageGeneration={generateImages}
+      showGrid={showGrid}
+      snapToGrid={snapToGrid}
       className="rounded-xl shadow-2xl"
     />
   )

@@ -50,6 +50,14 @@ npm --prefix workers/pdf-renderer run dev
 npm run dev
 ```
 
+If the app reports `PDF_WORKER_UNAVAILABLE` (HTTP 503), the renderer is not running: start it with the first command above and export again. PPTX export does not need the renderer. Without `workers/pdf-renderer/.dev.vars`, that command reads the token from the app's `.env.local`.
+
+Check that the renderer is ready before exporting. `200` with `"status":"ok"` means it can render; `503` names what is missing:
+
+```bash
+curl http://127.0.0.1:8788/health
+```
+
 The app runs at `http://localhost:3000`; its local-only `PDF_WORKER_LOCAL_URL` defaults to the loopback renderer at `http://127.0.0.1:8788`. Production does not accept this URL fallback.
 
 ## Configuration
@@ -141,7 +149,8 @@ Set the remaining application secrets with `wrangler secret put` or the Cloudfla
 
 - PDF: the authenticated route builds sanitized slide HTML, converts allowed images to validated data URIs, and calls the private renderer through the service binding.
 - PPTX: the authenticated route embeds only validated image data and produces a 16:9 presentation.
-- Image failures degrade to an empty image value; untrusted remote URLs are never passed through to the renderer or generated document.
+- Image failures degrade to a themed illustration; untrusted remote URLs are never passed through to the renderer or generated document.
+- The editor sends `?version=` with exports; a stale revision is rejected with HTTP 409. Exports never write the document.
 
 ## Repository layout
 

@@ -1,6 +1,7 @@
 import { AiError } from "@/server/ai/errors"
 import { LIMITS } from "@/server/validation/limits"
 import type { ChatCommand, Slide, SlideDeck } from "@/server/validation/schemas"
+import { canonicalizeSlide, setSlideTitle, synchronizeSlideElements } from "@/lib/presentation/canonical"
 
 function invalidCommand(): never {
   throw new AiError("AI_INVALID_COMMAND")
@@ -43,7 +44,7 @@ export function applyChatCommand(
     const titles = new Map(command.updates.map((update) => [update.slideId, update.title]))
     return {
       assistantText: command.assistantText,
-      deck: { ...deck, slides: deck.slides.map((slide) => ({ ...slide, title: titles.get(slide.id) ?? slide.title })) },
+      deck: { ...deck, slides: deck.slides.map((slide) => setSlideTitle(slide, titles.get(slide.id) ?? slide.title)) },
       changed: true,
     }
   }
@@ -68,7 +69,7 @@ export function applyChatCommand(
     if (command.afterSlideId) requireSlide(deck, command.afterSlideId)
     const id = idFactory()
     if (!id || deck.slides.some((slide) => slide.id === id)) invalidCommand()
-    const newSlide: Slide = { ...command.slide, id }
+    const newSlide: Slide = canonicalizeSlide({ ...command.slide, id }, idFactory)
     const insertAt = command.afterSlideId
       ? deck.slides.findIndex((slide) => slide.id === command.afterSlideId) + 1
       : deck.slides.length
@@ -90,7 +91,7 @@ export function applyChatCommand(
   if (command.type === "UPDATE_THEME") {
     return {
       assistantText: command.assistantText,
-      deck: { ...deck, themeName: command.themeName },
+      deck: { ...deck, themeName: command.themeName, customTheme: undefined },
       changed: true,
     }
   }
@@ -98,7 +99,7 @@ export function applyChatCommand(
   const target = requireSlide(deck, command.slideId)
   let updated: Slide
   if (command.type === "UPDATE_SLIDE_TITLE") {
-    updated = { ...target, title: command.title }
+    updated = setSlideTitle(target, command.title)
   } else if (command.type === "UPDATE_SLIDE_CONTENT") {
     updated = {
       ...target,
@@ -113,8 +114,13 @@ export function applyChatCommand(
     updated = { ...target, imagePrompt: command.imagePrompt, imageUrl: undefined }
   } else if (command.type === "UPDATE_SLIDE_LAYOUT") {
     updated = { ...target, layout: command.layout }
+    if (target.elements) updated = canonicalizeSlide({ ...updated, elements: undefined }, idFactory)
   } else {
     return invalidCommand()
+  }
+  // Keep what the canvas renders in step with the slide fields.
+  if (target.elements && (command.type === "UPDATE_SLIDE_CONTENT" || command.type === "UPDATE_SLIDE_IMAGE_PROMPT")) {
+    updated = synchronizeSlideElements(target, updated)
   }
 
   return {

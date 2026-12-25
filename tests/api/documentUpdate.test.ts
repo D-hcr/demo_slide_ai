@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { buildSlidesArtifactEnvelope } from "../../lib/artifacts/slidesArtifact"
 import { buildDocumentUpdatePayload, canonicalizeDeck } from "../../lib/presentation/canonical"
+import { DEFAULT_CUSTOM_THEME } from "../../lib/theme/customTheme"
 
 const authMock = vi.fn()
 const selectMock = vi.fn()
@@ -77,6 +78,15 @@ describe("PATCH /api/documents/[id] canonical persistence", () => {
     updateMock.mockReturnValue({
       set: () => ({ where: () => ({ returning: returningMock }) }),
     })
+  })
+
+  it("stores a chosen user theme with the deck and removes it on null", async () => {
+    const custom = { ...DEFAULT_CUSTOM_THEME, id: "123e4567-e89b-42d3-a456-426614174009" }
+    const chosen = await request(buildDocumentUpdatePayload({ ...currentDeck, customTheme: custom }, 4))
+    expect(chosen.status).toBe(200)
+    expect((await chosen.json()).customTheme).toEqual(custom)
+    const removed = await request(buildDocumentUpdatePayload(currentDeck, 4))
+    expect(await removed.json()).not.toHaveProperty("customTheme")
   })
 
   it("accepts a normal editor payload, persists element edits, and increments version once", async () => {

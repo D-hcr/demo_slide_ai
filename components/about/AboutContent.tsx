@@ -88,14 +88,14 @@ export default function AboutContent() {
   return (
     <div className="space-y-6">
       {/* HERO */}
-      <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-7">
+      <div className="rounded-2xl bg-surface border border-line p-7 shadow-sm">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <div className="text-3xl font-extrabold text-white tracking-tight">
+            <div className="text-3xl font-extrabold text-ink tracking-tight">
               Slide AI — Hakkımda
             </div>
 
-            <p className="mt-3 text-zinc-300 leading-relaxed">
+            <p className="mt-3 text-ink-2 leading-relaxed">
               Slide AI, tek bir konudan komple sunum üretir: başlıklar, madde içerikleri ve görsel prompt’ları.
               Slaytları düzenleyebilir, AI ile yenileyebilir ve sunumunu PDF veya PPTX olarak dışa aktarabilirsin.
               META (Konu / Hedef kitle / Ton) alanları sunumun dilini ve detay seviyesini daha tutarlı yapar.
@@ -107,17 +107,17 @@ export default function AboutContent() {
             href={githubUrl}
             target="_blank"
             rel="noreferrer"
-            className="shrink-0 inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900/60 px-4 py-2 text-sm font-medium text-zinc-100 hover:bg-zinc-900 hover:border-zinc-600"
+            className="shrink-0 inline-flex items-center gap-2 rounded-lg border border-line bg-subtle px-4 py-2 text-sm font-medium text-ink-2 hover:bg-subtle hover:border-line-strong"
           >
-            <GithubIcon className="h-4 w-4 text-zinc-200" />
+            <GithubIcon className="h-4 w-4 text-ink-2" />
             GitHub
           </a>
         </div>
 
-        <div className="mt-4 text-sm text-zinc-400">
+        <div className="mt-4 text-sm text-muted">
           Proje koduna bakmak istersen GitHub reposu:{" "}
           <a
-            className="text-zinc-200 underline underline-offset-4 hover:text-white"
+            className="text-accent-ink underline underline-offset-4 hover:text-accent-ink"
             href={githubUrl}
             target="_blank"
             rel="noreferrer"
@@ -126,19 +126,19 @@ export default function AboutContent() {
           </a>
         </div>
 
-        <div className="mt-4 text-xs text-zinc-500">
-          İpucu: Prompt’a <span className="text-zinc-300">Dil: Türkçe</span> satırını eklemek chat çıktısını daha stabil Türkçe tutar.
+        <div className="mt-4 text-xs text-muted">
+          İpucu: Prompt’a <span className="text-ink-2">Dil: Türkçe</span> satırını eklemek chat çıktısını daha stabil Türkçe tutar.
         </div>
       </div>
 
       {/* PROMPTS */}
-      <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-7">
+      <div className="rounded-2xl bg-surface border border-line p-7 shadow-sm">
         <div className="flex items-end justify-between gap-3">
           <div>
-            <div className="text-lg font-bold text-white">
+            <div className="text-lg font-bold text-ink">
               Bu sisteme uygun örnek promptlar
             </div>
-            <div className="mt-2 text-sm text-zinc-400">
+            <div className="mt-2 text-sm text-muted">
               META + 8–10 slayt + 3–5 madde + benzersiz imagePrompt formatına göre hazırlandı.
             </div>
           </div>
@@ -149,7 +149,7 @@ export default function AboutContent() {
               "text-xs px-3 py-1 rounded-full border",
               kopyalandiKey ? "opacity-100" : "opacity-0",
               "transition-opacity duration-200",
-              "bg-zinc-900 border-zinc-700 text-zinc-200",
+              "bg-subtle border-line text-ink-2",
             ].join(" ")}
             aria-live="polite"
           >
@@ -165,10 +165,10 @@ export default function AboutContent() {
             return (
               <div
                 key={key}
-                className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4"
+                className="rounded-xl border border-line bg-subtle p-4"
               >
                 <div className="flex items-center justify-between gap-3">
-                  <div className="text-sm font-semibold text-white">{item.baslik}</div>
+                  <div className="text-sm font-semibold text-ink">{item.baslik}</div>
 
                   <button
                     type="button"
@@ -176,8 +176,8 @@ export default function AboutContent() {
                     className={[
                       "inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium border transition",
                       isCopied
-                        ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-200"
-                        : "bg-zinc-950/60 border-zinc-700 text-zinc-200 hover:bg-zinc-950 hover:border-zinc-600",
+                        ? "bg-success-soft border-success/40 text-success"
+                        : "bg-surface border-line text-ink-2 hover:bg-subtle hover:border-line-strong",
                     ].join(" ")}
                     title="Prompt'u kopyala"
                   >
@@ -185,7 +185,7 @@ export default function AboutContent() {
                   </button>
                 </div>
 
-                <pre className="mt-3 whitespace-pre-wrap rounded-lg bg-zinc-950/60 border border-zinc-800 p-3 text-[13px] leading-relaxed text-zinc-200">
+                <pre className="mt-3 whitespace-pre-wrap rounded-lg bg-surface border border-line p-3 text-[13px] leading-relaxed text-ink-2">
                   {item.prompt}
                 </pre>
               </div>
@@ -195,9 +195,9 @@ export default function AboutContent() {
       </div>
 
       {/* İPUÇLARI */}
-      <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-7">
-        <div className="text-sm font-semibold text-white">Daha iyi sonuç için</div>
-        <ul className="mt-3 space-y-2 text-sm text-zinc-300 list-disc pl-5">
+      <div className="rounded-2xl bg-surface border border-line p-7 shadow-sm">
+        <div className="text-sm font-semibold text-ink">Daha iyi sonuç için</div>
+        <ul className="mt-3 space-y-2 text-sm text-ink-2 list-disc pl-5">
           <li>Prompt’a mutlaka <b>Dil: Türkçe</b> ekle (en stabil yöntem).</li>
           <li>META alanlarını doldur: Konu / Hedef kitle / Ton.</li>
           <li>“8–10 slayt” + “3–5 madde” kuralını yaz.</li>

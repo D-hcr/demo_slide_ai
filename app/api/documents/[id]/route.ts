@@ -7,6 +7,7 @@ import {
   buildSlidesArtifactEnvelope,
   extractSlidesStateFromDoc,
   isArtifactEnvelope,
+  isImageHydrationOnly,
   pushSnapshot,
   redoState,
   undoState,
@@ -79,6 +80,7 @@ export async function GET(_request: Request, context: Context) {
       aspectRatio: extracted.state.deck.aspectRatio,
       slides: extracted.state.deck.slides,
       themeName: extracted.state.deck.themeName,
+      customTheme: extracted.state.deck.customTheme,
       meta: extracted.state.deck.meta ?? null,
       updatedAt: document.updatedAt,
       version: document.version,
@@ -119,11 +121,14 @@ export async function PATCH(request: Request, context: Context) {
       tone: input.tone ?? extracted.state.deck.tone,
       aspectRatio: input.aspectRatio ?? "16:9",
       themeName: input.themeName ?? extracted.state.deck.themeName,
+      customTheme: input.customTheme === undefined ? extracted.state.deck.customTheme : input.customTheme ?? undefined,
       slides: input.slides,
       meta: input.meta ?? extracted.state.deck.meta,
     })
     const nextDeck = assignServerIdsForUpdate(extracted.state.deck, candidate, () => crypto.randomUUID())
-    const nextState = pushSnapshot({ ...extracted.state, deck: nextDeck }, extracted.state.deck)
+    const nextState = isImageHydrationOnly(extracted.state.deck, nextDeck)
+      ? { ...extracted.state, deck: nextDeck }
+      : pushSnapshot({ ...extracted.state, deck: nextDeck }, extracted.state.deck)
     const envelope = buildSlidesArtifactEnvelope({
       docId: document.id,
       title: nextDeck.title,
@@ -202,14 +207,21 @@ export async function POST(request: Request, context: Context) {
       lastAction: input.action,
     })
     const nextVersion = (document.version ?? 1) + 1
-    await db.update(schema.documents).set({
+    const updated = await db.update(schema.documents).set({
       title: nextState.deck.title,
       themeName: nextState.deck.themeName,
       content: envelope,
       artifactType: "slides",
       version: nextVersion,
       updatedAt: new Date(),
-    }).where(and(eq(schema.documents.id, document.id), eq(schema.documents.userId, session.user.id)))
+    }).where(and(
+      eq(schema.documents.id, document.id),
+      eq(schema.documents.userId, session.user.id),
+      eq(schema.documents.version, document.version)
+    )).returning()
+    if (updated.length !== 1) {
+      throw new ApiError("CONFLICT", 409, "Document changed while history was being applied. Reload before retrying.")
+    }
     return NextResponse.json({
       ok: true,
       deck: nextState.deck,

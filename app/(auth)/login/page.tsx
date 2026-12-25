@@ -17,7 +17,7 @@ export default async function LoginPage({
   if (canonicalUrl) redirect(canonicalUrl)
 
   return (
-    <div className="h-screen bg-zinc-950 text-zinc-100 flex">
+    <div className="flex min-h-[100dvh] bg-app p-4 text-ink">
       <LoginScreen />
     </div>
   )

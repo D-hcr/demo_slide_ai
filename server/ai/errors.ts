@@ -8,6 +8,18 @@ export type AiErrorCode =
   | "AI_OUTPUT_LIMIT_EXCEEDED"
   | "AI_INVALID_COMMAND"
 
+export type AiValidationIssue = {
+  path: string
+  code: string
+  message: string
+}
+
+export type AiPlanEntry = {
+  index?: number
+  type?: string
+  layout?: string
+}
+
 const ERROR_STATUS: Record<AiErrorCode, number> = {
   AI_PROVIDER_REQUEST_INVALID: 502,
   AI_PROVIDER_CONFIGURATION_ERROR: 503,
@@ -22,7 +34,7 @@ const ERROR_STATUS: Record<AiErrorCode, number> = {
 const SAFE_MESSAGE: Record<AiErrorCode, string> = {
   AI_PROVIDER_REQUEST_INVALID: "The AI provider rejected the configured model or request.",
   AI_PROVIDER_CONFIGURATION_ERROR: "The AI provider credentials or configuration are invalid.",
-  AI_PROVIDER_RATE_LIMITED: "The AI provider is temporarily rate limited.",
+  AI_PROVIDER_RATE_LIMITED: "AI servisi yoğun. Lütfen belirtilen süre sonra tekrar deneyin.",
   AI_PROVIDER_TIMEOUT: "The AI provider timed out.",
   AI_PROVIDER_UNAVAILABLE: "The AI provider is temporarily unavailable.",
   AI_RESPONSE_INVALID: "AI response could not be validated. Please retry.",
@@ -43,6 +55,8 @@ export class AiError extends Error {
       providerCode?: string
       providerType?: string
       providerRequestId?: string
+      validationIssues?: AiValidationIssue[]
+      receivedPlan?: AiPlanEntry[]
       cause?: unknown
     } = {}
   ) {
@@ -56,6 +70,8 @@ export class AiError extends Error {
     this.providerCode = options.providerCode
     this.providerType = options.providerType
     this.providerRequestId = options.providerRequestId
+    this.validationIssues = options.validationIssues
+    this.receivedPlan = options.receivedPlan
   }
 
   readonly retryable: boolean
@@ -64,4 +80,6 @@ export class AiError extends Error {
   readonly providerCode?: string
   readonly providerType?: string
   readonly providerRequestId?: string
+  readonly validationIssues?: AiValidationIssue[]
+  readonly receivedPlan?: AiPlanEntry[]
 }

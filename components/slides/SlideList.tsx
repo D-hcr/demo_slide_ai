@@ -1,7 +1,6 @@
 "use client"
 
-import type { Slide } from "@/types/slide"
-import { getThemeByName } from "@/lib/slideThemes"
+import type { Slide, SlideTheme } from "@/types/slide"
 import SlideCanvas from "./SlideCanvas"
 
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
@@ -13,7 +12,7 @@ interface Props {
   activeId: string
   onSelect: (id: string) => void
   onReorder?: (slides: Slide[]) => void
-  themeName?: string
+  theme: SlideTheme
 }
 
 function SortableSlideItem({
@@ -21,13 +20,13 @@ function SortableSlideItem({
   index,
   active,
   onSelect,
-  themeName,
+  theme,
 }: {
   slide: Slide
   index: number
   active: boolean
   onSelect: (id: string) => void
-  themeName?: string
+  theme: SlideTheme
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: slide.id,
@@ -39,29 +38,36 @@ function SortableSlideItem({
     opacity: isDragging ? 0.85 : 1,
   }
 
-  const theme = getThemeByName(themeName)
   const hasImage = !!slide.imagePrompt
 
   return (
-    <button
+    <div
       ref={setNodeRef}
       style={style}
       {...attributes}
       {...listeners}
+      role="button"
+      tabIndex={0}
       onClick={() => onSelect(slide.id)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          onSelect(slide.id)
+        }
+      }}
       className={[
         "w-full rounded-xl p-2 text-left transition cursor-grab active:cursor-grabbing",
         active
-          ? "bg-zinc-900 ring-2 ring-blue-500"
-          : "bg-zinc-950 hover:bg-zinc-900/70 border border-zinc-800",
+          ? "bg-accent-soft ring-2 ring-accent"
+          : "border border-line bg-surface hover:border-accent/40 hover:bg-subtle",
       ].join(" ")}
     >
       <div className="flex items-center justify-between mb-2">
-        <div className="text-[11px] text-zinc-400">#{index + 1}</div>
+        <div className="text-[11px] font-medium text-muted">#{index + 1}</div>
         <div
           className={[
             "text-[10px] px-2 py-[2px] rounded-full border",
-            hasImage ? "border-emerald-700/50 text-emerald-300" : "border-zinc-700 text-zinc-400",
+            hasImage ? "border-success/40 text-success" : "border-line text-muted",
           ].join(" ")}
         >
           {hasImage ? "img" : "no-img"}
@@ -69,11 +75,11 @@ function SortableSlideItem({
       </div>
 
       <SlideCanvas slide={slide} theme={theme} className="rounded-lg shadow-sm" />
-    </button>
+    </div>
   )
 }
 
-export function SlideList({ slides, activeId, onSelect, onReorder, themeName }: Props) {
+export function SlideList({ slides, activeId, onSelect, onReorder, theme }: Props) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
 
   function handleDragEnd(event: DragEndEvent) {
@@ -89,8 +95,8 @@ export function SlideList({ slides, activeId, onSelect, onReorder, themeName }: 
   }
 
   return (
-    <aside className="w-64 bg-zinc-950 border-r border-zinc-800 overflow-y-auto">
-      <div className="px-3 pt-3 pb-2 text-xs text-zinc-500">Slides</div>
+    <aside aria-label="Slayt küçük resimleri" className="min-h-0 w-[190px] shrink-0 overflow-y-auto border-r border-line bg-subtle">
+      <div className="px-3 pb-2 pt-3 text-xs font-semibold uppercase tracking-[0.14em] text-muted">Slaytlar</div>
 
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={slides.map((s) => s.id)} strategy={verticalListSortingStrategy}>
@@ -102,7 +108,7 @@ export function SlideList({ slides, activeId, onSelect, onReorder, themeName }: 
                 index={index}
                 active={slide.id === activeId}
                 onSelect={onSelect}
-                themeName={themeName}
+                theme={theme}
               />
             ))}
           </div>

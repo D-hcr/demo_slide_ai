@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { apiErrorResponse } from "../../server/api/errors"
+import { apiErrorResponse, handleApiError } from "../../server/api/errors"
 import {
   parseDocumentId,
   parseEmptyJsonRequest,
@@ -12,6 +12,7 @@ import {
   generatePresentationRequestSchema,
 } from "../../server/validation/schemas"
 import { readFile } from "node:fs/promises"
+import { AiError } from "../../server/ai/errors"
 
 function jsonRequest(body: string, contentType = "application/json") {
   return new Request("https://app.example/api", {
@@ -102,5 +103,21 @@ describe("API request validation", () => {
       error: { code: "VALIDATION_ERROR", message: "Invalid request.", requestId: "request-123" },
     })
     expect(response.status).toBe(422)
+  })
+
+  it("returns a safe Turkish rate-limit envelope and Retry-After header", async () => {
+    const response = handleApiError(
+      new AiError("AI_PROVIDER_RATE_LIMITED", { retryable: true, retryAfterMs: 2_100 }),
+      "request-429",
+    )
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        code: "AI_PROVIDER_RATE_LIMITED",
+        message: "AI servisi yoğun. Lütfen belirtilen süre sonra tekrar deneyin.",
+        requestId: "request-429",
+        retryAfterSeconds: 3,
+      },
+    })
+    expect(response.headers.get("retry-after")).toBe("3")
   })
 })

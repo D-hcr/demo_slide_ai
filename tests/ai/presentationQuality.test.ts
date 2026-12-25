@@ -24,6 +24,22 @@ describe("presentation planner, composer and quality contracts", () => {
     }).success).toBe(false)
   })
 
+  it("normalizes only the controlled type and layout aliases", () => {
+    const aliasPlan = {
+      ...validPlan,
+      slides: validPlan.slides.map((slide, index) => index === 0
+        ? (() => {
+            const rest = { ...slide } as Record<string, unknown>
+            delete rest.type
+            delete rest.layout
+            return { ...rest, slideType: "cover", slideLayout: "cover" }
+          })()
+        : slide),
+    }
+    const parsed = presentationPlanSchema.parse(aliasPlan)
+    expect(parsed.slides[0]).toMatchObject({ index: 0, type: "title", layout: "title-cover" })
+  })
+
   it("requires layout variety and unique image prompts", () => {
     const weak = {
       ...validGeneratedDeck,

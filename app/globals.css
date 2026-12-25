@@ -1,26 +1,334 @@
 @import "tailwindcss";
 
+/*
+ * Application appearance. These tokens style the app chrome only; slide themes
+ * (lib/slideThemes.ts) keep styling the canvas and the exports on their own.
+ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light;
+  --app-bg: #f7f5ef;
+  --app-sidebar: #fdfcf9;
+  --app-surface: #ffffff;
+  --app-elevated: #ffffff;
+  --app-subtle: #f3f1ea;
+  --app-ink: #1f2430;
+  --app-ink-2: #3f4655;
+  --app-muted: #5d6472;
+  --app-line: #e4e0d6;
+  --app-line-strong: #c9c4b7;
+  --app-accent: #2563eb;
+  --app-accent-hover: #1d4ed8;
+  --app-on-accent: #ffffff;
+  --app-accent-soft: #e9f0ff;
+  --app-accent-ink: #1d4ed8;
+  --app-danger: #b91c1c;
+  --app-danger-soft: #fdecec;
+  --app-success: #047857;
+  --app-success-soft: #e5f5ee;
+  --app-warning: #92400e;
+  --app-warning-soft: #fdf1dc;
+  --app-focus: #2563eb;
+  --app-shadow: 0 1px 2px rgb(31 36 48 / 0.06), 0 8px 24px rgb(31 36 48 / 0.07);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --app-bg: #0b1222;
+  --app-sidebar: #0f172b;
+  --app-surface: #17213a;
+  --app-elevated: #1f2b48;
+  --app-subtle: #131c33;
+  --app-ink: #f3f6fc;
+  --app-ink-2: #d3dbec;
+  --app-muted: #9ba8c2;
+  --app-line: #2c3957;
+  --app-line-strong: #45557d;
+  --app-accent: #38bdf8;
+  --app-accent-hover: #7dd3fc;
+  --app-on-accent: #04111f;
+  --app-accent-soft: #102c46;
+  --app-accent-ink: #8ad8fb;
+  --app-danger: #fca5a5;
+  --app-danger-soft: #3b1823;
+  --app-success: #4ade9f;
+  --app-success-soft: #0e2f29;
+  --app-warning: #fbbf24;
+  --app-warning-soft: #36290d;
+  --app-focus: #38bdf8;
+  --app-shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 10px 30px rgb(0 0 0 / 0.45);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-app: var(--app-bg);
+  --color-sidebar: var(--app-sidebar);
+  --color-surface: var(--app-surface);
+  --color-elevated: var(--app-elevated);
+  --color-subtle: var(--app-subtle);
+  --color-ink: var(--app-ink);
+  --color-ink-2: var(--app-ink-2);
+  --color-muted: var(--app-muted);
+  --color-line: var(--app-line);
+  --color-line-strong: var(--app-line-strong);
+  --color-accent: var(--app-accent);
+  --color-accent-hover: var(--app-accent-hover);
+  --color-on-accent: var(--app-on-accent);
+  --color-accent-soft: var(--app-accent-soft);
+  --color-accent-ink: var(--app-accent-ink);
+  --color-danger: var(--app-danger);
+  --color-danger-soft: var(--app-danger-soft);
+  --color-success: var(--app-success);
+  --color-success-soft: var(--app-success-soft);
+  --color-warning: var(--app-warning);
+  --color-warning-soft: var(--app-warning-soft);
+  --color-focus: var(--app-focus);
+  --shadow-app: var(--app-shadow);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer base {
+  html,
+  body {
+    min-height: 100%;
+    background: var(--app-bg);
+  }
+
+  body {
+    margin: 0;
+    color: var(--app-ink);
+    font-family: Arial, Helvetica, sans-serif;
+  }
+
+  /* While the app shell is on screen the document never scrolls; panels do. */
+  html:has(.app-shell),
+  html:has(.app-shell) body {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--app-muted);
+    opacity: 1;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--app-focus);
+    outline-offset: 2px;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@layer components {
+  .app-shell {
+    display: flex;
+    min-height: 100dvh;
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--app-bg);
+    color: var(--app-ink);
+  }
+
+  .app-main {
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  /* A page that is not the editor scrolls inside the main panel. */
+  .app-page {
+    height: 100%;
+    overflow-y: auto;
+    padding: 2rem 1.5rem;
+  }
+
+  .ui-card {
+    border: 1px solid var(--app-line);
+    border-radius: 0.875rem;
+    background: var(--app-surface);
+    box-shadow: var(--app-shadow);
+  }
+
+  .ui-btn,
+  .ui-btn-primary,
+  .ui-btn-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border: 1px solid var(--app-line-strong);
+    border-radius: 0.5rem;
+    background: var(--app-surface);
+    color: var(--app-ink-2);
+    padding: 0.375rem 0.625rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.25rem;
+    cursor: pointer;
+  }
+
+  /* The editor's top bar stays low, so the slide keeps the height. */
+  .editor-toolbar :is(.ui-btn, .ui-btn-primary, .ui-btn-danger, .ui-select) {
+    min-height: 1.75rem;
+    gap: 0.25rem;
+    padding: 0.125rem 0.5rem;
+    font-size: 0.75rem;
+  }
+
+  .ui-btn:hover:not(:disabled) {
+    background: var(--app-subtle);
+    color: var(--app-ink);
+  }
+
+  .ui-btn-primary {
+    border-color: var(--app-accent);
+    background: var(--app-accent);
+    color: var(--app-on-accent);
+    font-weight: 600;
+  }
+
+  .ui-btn-primary:hover:not(:disabled) {
+    border-color: var(--app-accent-hover);
+    background: var(--app-accent-hover);
+  }
+
+  .ui-btn-danger {
+    color: var(--app-danger);
+  }
+
+  .ui-btn-danger:hover:not(:disabled) {
+    background: var(--app-danger-soft);
+  }
+
+  /* Disabled controls stay legible in both themes. */
+  .ui-btn:disabled,
+  .ui-btn-primary:disabled,
+  .ui-btn-danger:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  .ui-lg {
+    padding: 0.625rem 1.125rem;
+    font-size: 0.875rem;
+  }
+
+  .ui-input {
+    width: 100%;
+    border: 1px solid var(--app-line-strong);
+    border-radius: 0.5rem;
+    background: var(--app-surface);
+    color: var(--app-ink);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.875rem;
+  }
+
+  .ui-input:focus {
+    border-color: var(--app-accent);
+    outline: 2px solid color-mix(in srgb, var(--app-focus) 35%, transparent);
+    outline-offset: 0;
+  }
+
+  .ui-input:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  /* Every dropdown and menu is drawn from the same tokens in both themes. */
+  .ui-select {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 0.5rem;
+    border: 1px solid var(--app-line-strong);
+    border-radius: 0.5rem;
+    background: var(--app-surface);
+    color: var(--app-ink);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    cursor: pointer;
+  }
+
+  .ui-select:hover:not(:disabled) {
+    border-color: var(--app-accent);
+  }
+
+  .ui-select:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  .ui-popup {
+    position: fixed;
+    z-index: 100;
+    margin: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--app-line-strong);
+    border-radius: 0.625rem;
+    background: var(--app-elevated);
+    color: var(--app-ink);
+    padding: 0.25rem;
+    list-style: none;
+    box-shadow: var(--app-shadow);
+  }
+
+  .ui-option {
+    display: flex;
+    min-height: 2.25rem;
+    align-items: center;
+    gap: 0.5rem;
+    border-radius: 0.375rem;
+    padding: 0.375rem 0.625rem;
+    font-size: 0.875rem;
+    cursor: pointer;
+  }
+
+  .ui-option[data-active] {
+    background: var(--app-subtle);
+    outline: 1px solid var(--app-focus);
+    outline-offset: -1px;
+  }
+
+  .ui-option[aria-selected="true"] {
+    background: var(--app-accent-soft);
+    color: var(--app-accent-ink);
+    font-weight: 600;
+  }
+
+  .ui-menu-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 0.625rem;
+    border: 0;
+    border-radius: 0.375rem;
+    background: transparent;
+    color: var(--app-ink);
+    padding: 0.5rem 0.625rem;
+    text-align: left;
+    font-size: 0.875rem;
+    cursor: pointer;
+  }
+
+  .ui-menu-item:hover,
+  .ui-menu-item:focus-visible {
+    background: var(--app-subtle);
+  }
+
+  .ui-menu-item[aria-checked="true"],
+  .ui-menu-item[aria-current="page"] {
+    background: var(--app-accent-soft);
+    color: var(--app-accent-ink);
+    font-weight: 600;
+  }
+}
+
+.presentation-inspector input:not([type="range"]):not([type="color"]),
+.presentation-inspector textarea {
+  border-color: var(--app-line-strong);
+  background: var(--app-surface);
+  color: var(--app-ink);
 }

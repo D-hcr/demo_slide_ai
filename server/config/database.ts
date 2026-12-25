@@ -55,6 +55,12 @@ export function resolveDatabaseConnectionConfig(
     return { connectionString: url.toString(), ssl: false }
   }
 
+  // pg already treats these as verify-full, and warns about it on every start. Saying so
+  // explicitly keeps the same verification without the warning (and the dev "Issue" badge).
+  if ((sslMode === "require" || sslMode === "verify-ca") && !url.searchParams.has("uselibpqcompat")) {
+    url.searchParams.set("sslmode", "verify-full")
+  }
+
   return {
     connectionString: url.toString(),
     ssl: { rejectUnauthorized: true },

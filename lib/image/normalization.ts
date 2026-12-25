@@ -3,7 +3,16 @@ import { LIMITS } from "@/server/validation/limits"
 export const MAX_IMAGE_SEED = 2_147_483_647
 
 export function normalizeImagePrompt(value: string) {
-  return value.trim().replace(/\s+/g, " ").slice(0, LIMITS.imagePromptCharacters)
+  const compact = value.trim().replace(/\s+/g, " ")
+  let prompt = ""
+  let encodedLength = 0
+  for (const character of compact) {
+    if (/^[\uD800-\uDFFF]$/.test(character)) continue
+    encodedLength += encodeURIComponent(character).length
+    if (prompt.length + character.length > LIMITS.imagePromptCharacters || encodedLength > 1_700) break
+    prompt += character
+  }
+  return prompt.trimEnd()
 }
 
 export function normalizeImageSeed(value: number) {
