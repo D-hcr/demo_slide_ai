@@ -12,6 +12,7 @@
     "typecheck:all": "npm run typecheck && npm run typecheck:worker",
     "test": "vitest run",
     "test:security": "vitest run tests/security",
+    "test:phase2": "vitest run tests/validation tests/ai tests/api",
     "cf:build": "opennextjs-cloudflare build",
     "cf:preview": "opennextjs-cloudflare preview",
     "cf:dry-run": "npm run cf:build && wrangler deploy --dry-run",
@@ -31,7 +32,8 @@
     "pptxgenjs": "4.0.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-icons": "^5.5.0"
+    "react-icons": "^5.5.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@opennextjs/cloudflare": "1.21.0",

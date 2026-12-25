@@ -3,6 +3,9 @@ import NextAuth from "next-auth"
 import Google from "next-auth/providers/google"
 import { DrizzleAdapter } from "@auth/drizzle-adapter"
 import { db, schema } from "@/db"
+import { resolveAuthEnvironment } from "@/server/config/auth"
+
+const authEnvironment = resolveAuthEnvironment()
 
 export const { auth, handlers, signIn, signOut } = NextAuth({
   adapter: DrizzleAdapter(db, {
@@ -14,22 +17,19 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
 
   providers: [
     Google({
-      clientId: process.env.GOOGLE_CLIENT_ID!,
-      clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
+      clientId: authEnvironment.googleClientId,
+      clientSecret: authEnvironment.googleClientSecret,
     }),
   ],
 
-  secret: process.env.AUTH_SECRET,
-
-  trustHost:
-    process.env.AUTH_TRUST_HOST === "true" ||
-    process.env.NODE_ENV === "production",
+  secret: authEnvironment.secret,
+  trustHost: authEnvironment.trustHost,
 
   session: { strategy: "database" },
 
   callbacks: {
     async session({ session, user }) {
-      if (session.user) (session.user as any).id = user.id
+      if (session.user) session.user.id = user.id
       return session
     },
   },

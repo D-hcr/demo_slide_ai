@@ -1,21 +1,40 @@
-// /home/hacer/Desktop/slied_project/slide-ai/components/slides/SlideWorkspace.tsx
 "use client"
 
-import { useEffect, useRef, useState } from "react"
-import type { SlideDeck, Slide, DeckMeta } from "@/types/slide"
+import { useCallback, useEffect, useRef, useState } from "react"
+import type { SlideDeck, Slide, DeckMeta, SlideTheme } from "@/types/slide"
 
 import { SlideList } from "./SlideList"
 import ActiveSlideEditor from "./ActiveSlideEditor"
 import SlideToolbar from "./SlideToolbar"
+import FormatToolbar from "./FormatToolbar"
+import ThemePicker from "./ThemePicker"
 import ActiveSlideView from "./ActiveSlideView"
+import { useInspectorPreference } from "./useInspectorPreference"
+import { useRailPreference } from "./useRailPreference"
+import PaletteEditor from "@/components/theme/PaletteEditor"
+import ColorField from "@/components/ui/ColorField"
+import Popover from "@/components/ui/Popover"
+import Select from "@/components/ui/Select"
+import { LAYOUT_OPTIONS } from "@/lib/presentation/layouts"
+import { selectedTextElements } from "@/lib/presentation/formatting"
+import { usePdfWorkerStatus } from "@/components/export/usePdfWorkerStatus"
+import { writeLastExport } from "@/lib/ui/preferences"
 
-import { slideThemes, getThemeByName } from "@/lib/slideThemes"
+import { useCustomThemes } from "@/components/theme/useCustomThemes"
+import { applyThemeChoice, deckThemeChoice, themeChoices } from "@/lib/theme/themeChoices"
+import { readApiError } from "@/lib/api/clientError"
+import { buildDocumentUpdatePayload, canonicalizeSlide } from "@/lib/presentation/canonical"
 
-function normalizeMeta(meta: any): DeckMeta {
-  const topic = typeof meta?.topic === "string" ? meta.topic : ""
-  const audience = typeof meta?.audience === "string" ? meta.audience : ""
-  const tone = typeof meta?.tone === "string" ? meta.tone : ""
-  return { topic, audience, tone }
+function normalizeMeta(meta: unknown): DeckMeta {
+  const record = typeof meta === "object" && meta !== null
+    ? meta as Record<string, unknown>
+    : {}
+  // Choices from the creation form (language, style, …) must survive later edits.
+  const kept = Object.fromEntries(Object.entries(record).filter(([, value]) => typeof value === "string")) as DeckMeta
+  const topic = typeof record.topic === "string" ? record.topic : ""
+  const audience = typeof record.audience === "string" ? record.audience : ""
+  const tone = typeof record.tone === "string" ? record.tone : ""
+  return { ...kept, topic, audience, tone }
 }
 
 function safeFilename(name: string) {
@@ -27,37 +46,65 @@ function safeFilename(name: string) {
 async function downloadFile(args: {
   url: string
   filename: string
-  mimeFallback?: string
+  expectedMime: string
 }) {
   const res = await fetch(args.url, { method: "GET", cache: "no-store" })
 
   // API bazen JSON error döndürüyor olabilir
   if (!res.ok) {
-    const ct = res.headers.get("content-type") || ""
-    if (ct.includes("application/json")) {
-      const j = await res.json().catch(() => null)
-      console.error("Export error:", j)
-      throw new Error(j?.error || "Export failed")
-    }
-    const txt = await res.text().catch(() => "")
-    console.error("Export error:", txt)
-    throw new Error("Export failed")
+    throw new Error(await readApiError(res, "Export failed"))
   }
 
-  const blob = await res.blob()
-  const mime = blob.type || args.mimeFallback || "application/octet-stream"
-  const finalBlob = blob.type ? blob : new Blob([blob], { type: mime })
+  const contentType = (res.headers.get("content-type") ?? "").toLowerCase()
+  if (!contentType.startsWith(args.expectedMime.toLowerCase())) {
+    throw new Error("Sunucu dosya yerine geçersiz bir yanıt döndürdü.")
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer())
+  if (args.expectedMime === "application/pdf") {
+    const signature = new TextDecoder().decode(bytes.slice(0, 5))
+    if (signature !== "%PDF-") throw new Error("PDF dosyası doğrulanamadı.")
+  } else if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    throw new Error("PPTX dosyası doğrulanamadı.")
+  }
+  const finalBlob = new Blob([bytes], { type: args.expectedMime })
 
   const href = URL.createObjectURL(finalBlob)
-  try {
-    const a = document.createElement("a")
-    a.href = href
-    a.download = args.filename
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-  } finally {
-    URL.revokeObjectURL(href)
+  const a = document.createElement("a")
+  a.href = href
+  a.download = args.filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  // Revoking immediately can cancel the download before the browser reads the blob.
+  setTimeout(() => URL.revokeObjectURL(href), 60_000)
+}
+
+/** The IDs the server gave to new items, by the client's temporary ones. */
+function serverIds(sent: Slide[], saved: Slide[]) {
+  const ids = new Map<string, string>()
+  sent.forEach((slide, index) => {
+    const persisted = saved[index]
+    if (!persisted) return
+    ids.set(slide.id, persisted.id)
+    slide.elements?.forEach((element, position) => {
+      const id = persisted.elements?.[position]?.id
+      if (id) ids.set(element.id, id)
+    })
+  })
+  return ids
+}
+
+/** After a save the server owns the IDs of new items; adopt them in the still-unsaved local copy. */
+function adoptServerIds(local: SlideDeck, ids: Map<string, string>): SlideDeck {
+  return {
+    ...local,
+    slides: local.slides.map((slide) => ({
+      ...slide,
+      id: ids.get(slide.id) ?? slide.id,
+      ...(slide.elements
+        ? { elements: slide.elements.map((element) => ({ ...element, id: ids.get(element.id) ?? element.id })) }
+        : {}),
+    })),
   }
 }
 
@@ -66,19 +113,54 @@ export default function SlideWorkspace({
   deckId,
   deckVersion,
   onSaved,
+  initialActiveId,
+  onActiveChange,
+  registerFlush,
+  locked = false,
 }: {
   deck: SlideDeck | null
   deckId: string
   deckVersion: string | number
   onSaved?: () => void
+  /** Slide to open, kept by the parent across chat updates. */
+  initialActiveId?: string | null
+  onActiveChange?: (slideId: string | null) => void
+  /** Lets the parent wait for unsaved edits before another writer (chat) runs. */
+  registerFlush?: (flush: (() => Promise<boolean>) | null) => void
+  /** True while a chat command is changing this deck. */
+  locked?: boolean
 }) {
   const [localDeck, setLocalDeck] = useState<SlideDeck | null>(null)
 
   const [activeId, setActiveId] = useState<string | null>(null)
-  const [activeTheme, setActiveTheme] = useState(slideThemes[0])
+  // Elements selected on the canvas; the last one is what the inspector shows.
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [previewTheme, setPreviewTheme] = useState<SlideTheme | null>(null)
+  const { themes: customThemes, setThemes: setCustomThemes } = useCustomThemes()
+  const rail = useRailPreference()
+  const { open: inspectorOpen, setOpen: setInspectorOpen } = useInspectorPreference()
+  const { status: pdfStatus, check: checkPdfWorker } = usePdfWorkerStatus()
+  const [zoom, setZoom] = useState(1)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null)
+  const [fitWidth, setFitWidth] = useState(0)
+  const [showGrid, setShowGrid] = useState(false)
+  const [snapToGrid, setSnapToGrid] = useState(true)
+  const [currentVersion, setCurrentVersion] = useState(() => Number(deckVersion) || 1)
 
   const [isDirty, setIsDirty] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [hasConflict, setHasConflict] = useState(false)
+  const editRevision = useRef(0)
+  const saveInFlightRef = useRef<Promise<boolean> | null>(null)
+  // Refs so that exports and flushes never act on the values of an older render.
+  const dirtyRef = useRef(false)
+  const versionRef = useRef(Number(deckVersion) || 1)
+  const localDeckRef = useRef<SlideDeck | null>(null)
+  const initialActiveRef = useRef(initialActiveId)
+  const onActiveChangeRef = useRef(onActiveChange)
+  const latestServerDeckRef = useRef<SlideDeck | null>(deck)
 
   // ✅ UNDO/REDO
   const isRestoringRef = useRef(false)
@@ -89,10 +171,41 @@ export default function SlideWorkspace({
 
   const saveTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  useEffect(() => {
+    onActiveChangeRef.current = onActiveChange
+    initialActiveRef.current = initialActiveId
+  }, [initialActiveId, onActiveChange])
+
+  useEffect(() => {
+    dirtyRef.current = isDirty
+    localDeckRef.current = localDeck
+  }, [isDirty, localDeck])
+
+  useEffect(() => {
+    versionRef.current = currentVersion
+  }, [currentVersion])
+
+  useEffect(() => {
+    if (activeId) onActiveChangeRef.current?.(activeId)
+  }, [activeId])
+
+  const hasSlides = Boolean(localDeck?.slides.length)
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    // "Fit" means the whole 16:9 slide is visible in both directions.
+    const update = () => setFitWidth(Math.max(120, Math.min(stage.clientWidth - 32, (stage.clientHeight - 72) * 16 / 9)))
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(stage)
+    return () => observer.disconnect()
+  }, [hasSlides])
+
   const [isExportingPdf, setIsExportingPdf] = useState(false)
   const [isExportingPptx, setIsExportingPptx] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
 
-  async function refreshStacks() {
+  const refreshStacks = useCallback(async () => {
     if (!deckId) return
     try {
       const res = await fetch(`/api/documents/${deckId}`, { cache: "no-store" })
@@ -103,62 +216,156 @@ export default function SlideWorkspace({
     } catch {
       // ignore
     }
-  }
+  }, [deckId])
 
-  useEffect(() => {
-    if (!deck) {
-      setLocalDeck(null)
-      setActiveId(null)
-      setIsDirty(false)
-      setPastLen(0)
-      setFutureLen(0)
-      return
+  const saveDeck = useCallback(async (): Promise<boolean> => {
+    if (saveInFlightRef.current) return saveInFlightRef.current
+    const localDeck = localDeckRef.current
+    if (!localDeck || !deckId) return false
+    const operation = (async () => {
+      const revisionAtStart = editRevision.current
+      let payload: ReturnType<typeof buildDocumentUpdatePayload>
+      try {
+        payload = buildDocumentUpdatePayload(localDeck, versionRef.current)
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : "Sunum doğrulanamadı.")
+        return false
+      }
+      setIsSaving(true)
+      setSaveError(null)
+      setExportError(null)
+      setHasConflict(false)
+      try {
+        const res = await fetch(`/api/documents/${deckId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+        if (!res.ok) {
+          const message = await readApiError(res, "Sunum kaydedilemedi.")
+          setSaveError(message)
+          setHasConflict(res.status === 409)
+          return false
+        }
+        const data = await res.json() as SlideDeck & {
+          version: number
+          pastLen: number
+          futureLen: number
+        }
+        latestServerDeckRef.current = data
+        // Keeps a freshly added box selected once the server has named it.
+        const ids = serverIds(payload.slides, data.slides)
+        setSelectedIds((current) => current.map((id) => ids.get(id) ?? id))
+        versionRef.current = data.version
+        setCurrentVersion(data.version)
+        setPastLen((previous) => typeof data.pastLen === "number" ? data.pastLen : previous)
+        setFutureLen((previous) => typeof data.futureLen === "number" ? data.futureLen : previous)
+        if (editRevision.current === revisionAtStart) {
+          localDeckRef.current = data
+          dirtyRef.current = false
+          setLocalDeck(data)
+          setIsDirty(false)
+        } else {
+          // New edits arrived during the save: keep them, with the server's IDs.
+          setLocalDeck((current) => current ? adoptServerIds(current, ids) : current)
+          setActiveId((current) => {
+            const index = payload.slides.findIndex((slide) => slide.id === current)
+            return data.slides[index]?.id ?? current
+          })
+        }
+        onSaved?.()
+        return true
+      } catch {
+        setSaveError("Sunum kaydedilemedi. Bağlantınızı kontrol edip yeniden deneyin.")
+        return false
+      } finally {
+        setIsSaving(false)
+      }
+    })()
+    saveInFlightRef.current = operation
+    try {
+      return await operation
+    } finally {
+      if (saveInFlightRef.current === operation) saveInFlightRef.current = null
     }
+  }, [deckId, onSaved])
 
-    const slides: Slide[] = Array.isArray(deck.slides) ? deck.slides : []
-
-    setLocalDeck({
-      ...deck,
-      meta: normalizeMeta(deck.meta),
-      slides: slides.map((s) => ({ ...s })),
-    })
-
-    setActiveId(slides[0]?.id ?? null)
-    setActiveTheme(getThemeByName(deck.themeName))
-    setIsDirty(false)
-
-    refreshStacks()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deckId, deckVersion])
+  const flush = useCallback(async () => {
+    if (saveTimeout.current) clearTimeout(saveTimeout.current)
+    if (saveInFlightRef.current && !await saveInFlightRef.current) return false
+    return dirtyRef.current ? saveDeck() : true
+  }, [saveDeck])
 
   useEffect(() => {
-    if (!localDeck || !isDirty || !deckId || isRestoringRef.current) return
+    registerFlush?.(flush)
+    return () => registerFlush?.(null)
+  }, [flush, registerFlush])
+
+  useEffect(() => {
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      const nextDeck = deck
+      if (!nextDeck) {
+        setLocalDeck(null)
+        setActiveId(null)
+        setSelectedIds([])
+        setIsDirty(false)
+        setPastLen(0)
+        setFutureLen(0)
+        return
+      }
+      const slides: Slide[] = Array.isArray(nextDeck.slides) ? nextDeck.slides : []
+      setLocalDeck({
+        ...nextDeck,
+        meta: normalizeMeta(nextDeck.meta),
+        slides: slides.map((slide) => ({ ...slide })),
+      })
+      latestServerDeckRef.current = nextDeck
+      setActiveId(slides.find((slide) => slide.id === initialActiveRef.current)?.id ?? slides[0]?.id ?? null)
+      setSelectedIds([])
+      setCurrentVersion(Number(deckVersion) || 1)
+      setIsDirty(false)
+      setSaveError(null)
+      setHasConflict(false)
+      void refreshStacks()
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [deck, deckId, deckVersion, refreshStacks])
+
+  useEffect(() => {
+    if (!localDeck || !isDirty || !deckId || locked || isRestoringRef.current) return
 
     if (saveTimeout.current) clearTimeout(saveTimeout.current)
 
     saveTimeout.current = setTimeout(async () => {
-      try {
-        setIsSaving(true)
-        const ok = await saveDeck()
-        if (ok) setIsDirty(false)
-      } finally {
-        setIsSaving(false)
-      }
+      await saveDeck()
     }, 700)
 
     return () => {
       if (saveTimeout.current) clearTimeout(saveTimeout.current)
     }
-  }, [localDeck, isDirty, deckId])
+  }, [localDeck, isDirty, deckId, locked, saveDeck])
+
+  useEffect(() => {
+    const warnOnUnload = (event: BeforeUnloadEvent) => {
+      if (!isDirty) return
+      event.preventDefault()
+    }
+    window.addEventListener("beforeunload", warnOnUnload)
+    return () => window.removeEventListener("beforeunload", warnOnUnload)
+  }, [isDirty])
 
   if (!localDeck) {
-    return <div className="m-auto text-zinc-500">Sunum yükleniyor…</div>
+    return <div className="m-auto text-muted">Sunum yükleniyor…</div>
   }
 
   if (!Array.isArray(localDeck.slides) || localDeck.slides.length === 0) {
     return (
-      <div className="flex h-full w-full flex-col bg-zinc-900">
-        <div className="flex flex-1 items-center justify-center text-zinc-300">
+      <div className="flex h-full w-full flex-col bg-app">
+        <div className="flex flex-1 items-center justify-center text-muted">
           Henüz slayt yok. Soldaki sohbetten sunum oluştur.
         </div>
       </div>
@@ -174,7 +381,10 @@ export default function SlideWorkspace({
     setLocalDeck((prev) =>
       prev ? { ...prev, slides: prev.slides.map((s) => (s.id === updated.id ? { ...updated } : s)) } : prev
     )
-    if (!opts?.silent) setIsDirty(true)
+    if (!opts?.silent) {
+      editRevision.current += 1
+      setIsDirty(true)
+    }
   }
 
   function updateMeta(patch: Partial<DeckMeta>) {
@@ -189,15 +399,50 @@ export default function SlideWorkspace({
           }
         : prev
     )
+    editRevision.current += 1
     setIsDirty(true)
   }
 
   function addSlide() {
-    const id = crypto.randomUUID()
-    const slide: Slide = { id, title: "Yeni Slide", bullets: ["Yeni madde"], imagePrompt: "" }
+    const id = `client-new-${crypto.randomUUID()}`
+    const slide = canonicalizeSlide({
+      id,
+      type: "content",
+      title: "Yeni Slayt",
+      bullets: ["Yeni madde"],
+      imagePrompt: "",
+      layout: "text-image",
+    })
 
     setLocalDeck((prev) => (prev ? { ...prev, slides: [...prev.slides, slide] } : prev))
     setActiveId(id)
+    setSelectedIds([])
+    editRevision.current += 1
+    setIsDirty(true)
+  }
+
+  function duplicateSlide() {
+    if (!activeSlide) return
+    const id = `client-new-${crypto.randomUUID()}`
+    const duplicate = canonicalizeSlide({
+      ...structuredClone(activeSlide),
+      id,
+      title: `${activeSlide.title} — Kopya`,
+      elements: (activeSlide.elements ?? []).map((element) => ({
+        ...element,
+        id: `client-new-${crypto.randomUUID()}`,
+      })),
+    })
+    setLocalDeck((previous) => {
+      if (!previous) return previous
+      const index = previous.slides.findIndex((slide) => slide.id === activeSlide.id)
+      const slides = [...previous.slides]
+      slides.splice(index + 1, 0, duplicate)
+      return { ...previous, slides }
+    })
+    setActiveId(id)
+    setSelectedIds([])
+    editRevision.current += 1
     setIsDirty(true)
   }
 
@@ -206,8 +451,10 @@ export default function SlideWorkspace({
       if (!prev || prev.slides.length === 1) return prev
       const slides = prev.slides.filter((s) => s.id !== activeId)
       setActiveId(slides[0]?.id ?? null)
+      setSelectedIds([])
       return { ...prev, slides }
     })
+    editRevision.current += 1
     setIsDirty(true)
   }
 
@@ -221,54 +468,59 @@ export default function SlideWorkspace({
       ;[slides[i], slides[j]] = [slides[j], slides[i]]
       return { ...prev, slides }
     })
+    editRevision.current += 1
     setIsDirty(true)
   }
 
-  async function saveDeck(): Promise<boolean> {
-    if (!localDeck || !deckId) return false
-
-    const res = await fetch(`/api/documents/${deckId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: localDeck.title,
-        slides: localDeck.slides,
-        themeName: localDeck.themeName,
-        meta: localDeck.meta ?? {},
-      }),
-    })
-
-    if (!res.ok) return false
-
-    try {
-      const data = await res.json()
-      setPastLen(typeof data?.pastLen === "number" ? data.pastLen : pastLen)
-      setFutureLen(typeof data?.futureLen === "number" ? data.futureLen : futureLen)
-    } catch {
-      // ignore
-    }
-
-    onSaved?.()
-    return true
-  }
-
   async function regenerate(mode: "text" | "imagePrompt") {
-    if (!activeSlide || !deckId) return
-
-    const res = await fetch("/api/slides/regenerate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ documentId: deckId, slideId: activeSlide.id, mode }),
-    })
-    if (!res.ok) return
-
-    const data = await res.json()
-    updateSlide(data.slide, { silent: true })
-    await refreshStacks()
+    if (!activeSlide || !deckId || !localDeck) return
+    const activeIndex = localDeck.slides.findIndex((slide) => slide.id === activeSlide.id)
+    if (isDirty && !await saveDeck()) return
+    const persistedSlideId = latestServerDeckRef.current?.slides[activeIndex]?.id ?? activeSlide.id
+    const revisionAtStart = editRevision.current
+    try {
+      setSaveError(null)
+      const res = await fetch("/api/slides/regenerate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ documentId: deckId, slideId: persistedSlideId, mode }),
+      })
+      if (!res.ok) {
+        setHasConflict(res.status === 409)
+        setSaveError(await readApiError(res, "Slayt yenilenemedi."))
+        return
+      }
+      const data = await res.json() as {
+        slide: Slide
+        version: number
+        pastLen: number
+        futureLen: number
+      }
+      if (editRevision.current !== revisionAtStart) {
+        setHasConflict(true)
+        setSaveError("AI yenileme sırasında yerel değişiklik yapıldı. Veri kaybını önlemek için en güncel sürümü yükleyin.")
+        return
+      }
+      updateSlide(data.slide, { silent: true })
+      if (latestServerDeckRef.current) {
+        latestServerDeckRef.current = {
+          ...latestServerDeckRef.current,
+          slides: latestServerDeckRef.current.slides.map((slide) => slide.id === data.slide.id ? data.slide : slide),
+        }
+      }
+      setCurrentVersion(data.version)
+      setPastLen(data.pastLen)
+      setFutureLen(data.futureLen)
+      setIsDirty(false)
+      onSaved?.()
+    } catch {
+      setSaveError("Slayt yenilenemedi. Bağlantınızı kontrol edip yeniden deneyin.")
+    }
   }
 
   async function undo() {
     if (!deckId || pastLen <= 0 || isUndoing) return
+    if (!await flush()) return
 
     setIsUndoing(true)
     isRestoringRef.current = true
@@ -278,7 +530,11 @@ export default function SlideWorkspace({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "undo" }),
       })
-      if (!res.ok) return
+      if (!res.ok) {
+        setHasConflict(res.status === 409)
+        setSaveError(await readApiError(res, "Geri alınamadı."))
+        return
+      }
       const data = await res.json()
 
       const nextDeck = data?.deck as SlideDeck | null
@@ -290,7 +546,7 @@ export default function SlideWorkspace({
         })
         const stillExists = nextDeck.slides.some((s) => s.id === activeId)
         setActiveId(stillExists ? activeId : nextDeck.slides[0]?.id ?? null)
-        setActiveTheme(getThemeByName(nextDeck.themeName))
+          setCurrentVersion(typeof data?.version === "number" ? data.version : currentVersion)
         setIsDirty(false)
       }
 
@@ -304,6 +560,7 @@ export default function SlideWorkspace({
 
   async function redo() {
     if (!deckId || futureLen <= 0 || isRedoing) return
+    if (!await flush()) return
 
     setIsRedoing(true)
     isRestoringRef.current = true
@@ -313,7 +570,11 @@ export default function SlideWorkspace({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "redo" }),
       })
-      if (!res.ok) return
+      if (!res.ok) {
+        setHasConflict(res.status === 409)
+        setSaveError(await readApiError(res, "İleri alınamadı."))
+        return
+      }
       const data = await res.json()
 
       const nextDeck = data?.deck as SlideDeck | null
@@ -325,7 +586,7 @@ export default function SlideWorkspace({
         })
         const stillExists = nextDeck.slides.some((s) => s.id === activeId)
         setActiveId(stillExists ? activeId : nextDeck.slides[0]?.id ?? null)
-        setActiveTheme(getThemeByName(nextDeck.themeName))
+          setCurrentVersion(typeof data?.version === "number" ? data.version : currentVersion)
         setIsDirty(false)
       }
 
@@ -337,67 +598,77 @@ export default function SlideWorkspace({
     }
   }
 
-  async function exportPdf() {
+  async function exportFile(kind: "pdf" | "pptx", setBusy: (busy: boolean) => void) {
     if (!deckId || !localDeck) return
     try {
-      setIsExportingPdf(true)
-
-      if (isDirty) {
-        await saveDeck()
-        await refreshStacks()
-      }
-
-      const filename = `${safeFilename(localDeck.title)}.pdf`
+      setBusy(true)
+      setExportError(null)
+      // Never export a revision older than what is on screen.
+      if (!await flush()) throw new Error("Sunum kaydedilemedi; dışa aktarma durduruldu.")
       await downloadFile({
-        url: `/api/documents/${deckId}/export/pdf`,
-        filename,
-        mimeFallback: "application/pdf",
+        url: `/api/documents/${deckId}/export/${kind}?version=${versionRef.current}`,
+        filename: `${safeFilename(localDeck.title)}.${kind}`,
+        expectedMime: kind === "pdf"
+          ? "application/pdf"
+          : "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      })
+      writeLastExport(window.localStorage, {
+        deckId,
+        title: localDeck.title,
+        format: kind,
+        at: new Date().toISOString(),
       })
     } catch (e) {
-      console.error(e)
+      if (kind === "pdf") void checkPdfWorker()
+      setExportError(e instanceof Error ? e.message : `${kind.toUpperCase()} dışa aktarma başarısız oldu.`)
     } finally {
-      setIsExportingPdf(false)
+      setBusy(false)
     }
   }
 
-
-  async function exportPptx() {
-    if (!deckId || !localDeck) return
-    try {
-      setIsExportingPptx(true)
-      if (isDirty) {
-        await saveDeck()
-        await refreshStacks()
-      }
-
-      const filename = `${safeFilename(localDeck.title)}.pptx`
-      await downloadFile({
-        url: `/api/documents/${deckId}/export/pptx`,
-        filename,
-        mimeFallback:
-          "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-      })
-    } catch (e) {
-      console.error(e)
-    } finally {
-      setIsExportingPptx(false)
-    }
-  }
+  const saveStatus = hasConflict
+    ? { label: "Çakışma var", tone: "bg-warning-soft text-warning" }
+    : saveError
+      ? { label: "Kaydetme hatası", tone: "bg-danger-soft text-danger" }
+      : isSaving || isDirty
+        ? { label: "Kaydediliyor…", tone: "bg-accent-soft text-accent-ink" }
+        : { label: "Kaydedildi", tone: "bg-success-soft text-success" }
 
   const meta = localDeck.meta ?? {}
+  const themeChoice = deckThemeChoice(localDeck)
+  const canvasTheme = previewTheme ?? themeChoice.theme
+  const selection = selectedIds.filter((id) => activeSlide?.elements?.some((element) => element.id === id))
+  const primaryId = selection[selection.length - 1] ?? null
+  const formatting = Boolean(activeSlide && selectedTextElements(activeSlide.elements ?? [], selection).length)
+
+  function selectElement(id: string | null, additive?: boolean) {
+    setSelectedIds((current) => {
+      if (!id) return []
+      if (!additive) return [id]
+      return current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
+    })
+  }
+
+  function changeTheme(next: (deck: SlideDeck) => SlideDeck) {
+    setLocalDeck((prev) => (prev ? next(prev) : prev))
+    setPreviewTheme(null)
+    editRevision.current += 1
+    setIsDirty(true)
+  }
 
   return (
-    <div className="flex h-full w-full flex-col bg-zinc-900">
+    <div className="flex h-full w-full min-w-0 flex-col bg-app text-ink">
       <SlideToolbar
         onAdd={addSlide}
+        onDuplicate={duplicateSlide}
         onDelete={deleteSlide}
         onMoveUp={() => moveSlide("up")}
         onMoveDown={() => moveSlide("down")}
         onSave={() => void saveDeck()}
         onRegenerateText={() => regenerate("text")}
         onRegenerateImage={() => regenerate("imagePrompt")}
-        onExportPdf={exportPdf}
-        onExportPptx={exportPptx}
+        onExportPdf={() => void exportFile("pdf", setIsExportingPdf)}
+        onExportPptx={() => void exportFile("pptx", setIsExportingPptx)}
         isExportingPdf={isExportingPdf}
         isExportingPptx={isExportingPptx}
         onUndo={undo}
@@ -409,86 +680,169 @@ export default function SlideWorkspace({
         isSaving={isSaving}
         isDirty={isDirty}
         deckId={deckId}
+        pdfStatus={pdfStatus}
+        onRecheckPdf={() => void checkPdfWorker()}
+        onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
+        inspectorOpen={inspectorOpen}
+        zoom={zoom}
+        onZoomChange={setZoom}
+        showGrid={showGrid}
+        onToggleGrid={() => setShowGrid((value) => !value)}
+        snapToGrid={snapToGrid}
+        onToggleSnap={() => setSnapToGrid((value) => !value)}
+        onToggleRail={rail.toggle}
+        railOpen={rail.open}
+        status={
+          <span role="status" className="flex flex-wrap items-center gap-2 px-1">
+            <span className={`rounded-full px-2.5 py-0.5 font-semibold ${saveStatus.tone}`}>{saveStatus.label}</span>
+            {saveError ? <span className="text-danger">{saveError}</span> : null}
+            {exportError ? <span className="text-danger">{exportError}</span> : null}
+            {locked ? <span className="text-muted">Sohbet komutu uygulanıyor…</span> : null}
+            {hasConflict ? (
+              <button type="button" className="ui-btn-primary" onClick={() => location.reload()}>
+                En güncel sürümü yükle
+              </button>
+            ) : null}
+          </span>
+        }
+        formatTools={formatting && activeSlide ? (
+          <FormatToolbar
+            slide={activeSlide}
+            theme={canvasTheme}
+            selectedIds={selection}
+            onChange={updateSlide}
+            onClear={() => setSelectedIds([])}
+          />
+        ) : undefined}
+        themeControl={
+          <ThemePicker
+            choices={themeChoices(customThemes)}
+            value={themeChoice}
+            // Picking the same user theme again applies its latest saved version.
+            onChange={(choice) => changeTheme((current) => applyThemeChoice(current, choice.key, customThemes))}
+            onClose={() => setPreviewTheme(null)}
+            panel={
+              <PaletteEditor
+                label={themeChoice.label}
+                theme={themeChoice.theme}
+                applied={localDeck.customTheme}
+                library={customThemes}
+                onPreview={setPreviewTheme}
+                onSaved={(theme, themes) => {
+                  setCustomThemes(themes)
+                  changeTheme((current) => ({ ...current, customTheme: theme }))
+                }}
+                onReset={() => changeTheme((current) => applyThemeChoice(current, "Default", customThemes))}
+              />
+            }
+          />
+        }
+        slideControls={activeSlide ? (
+          <>
+            <Select
+              aria-label="Slayt düzeni"
+              className="!w-32"
+              value={activeSlide.layout ?? "text-image"}
+              options={LAYOUT_OPTIONS}
+              onChange={(value) => {
+                const layout = LAYOUT_OPTIONS.find((option) => option.value === value)?.value
+                if (!layout) return
+                updateSlide(canonicalizeSlide({ ...activeSlide, layout, elements: undefined }))
+                setSelectedIds([])
+              }}
+            />
+            <Popover label="Slayt arka planı" trigger={<><span aria-hidden="true" className="h-3 w-3 rounded-full ring-1 ring-line-strong" style={{ background: activeSlide.background?.color ?? canvasTheme.tokens.canvasBackground }} />Arka plan</>}>
+              <div className="space-y-2">
+                  <ColorField
+                    label="Slayt arka planı"
+                    value={activeSlide.background?.color ?? canvasTheme.tokens.canvasBackground}
+                    onChange={(color) => updateSlide({ ...activeSlide, background: { ...activeSlide.background, color } })}
+                  />
+                  <button type="button" className="ui-btn w-full" onClick={() => updateSlide({ ...activeSlide, background: undefined })}>Temanın rengini kullan</button>
+              </div>
+            </Popover>
+          </>
+        ) : null}
       />
 
-      {/* ✅ META + THEME BAR */}
-      <div className="px-4 py-3 border-b border-zinc-800 space-y-2">
-        <div className="flex items-center gap-3">
-          <div className="text-xs text-zinc-400 w-14">Theme</div>
-          <select
-            className="bg-zinc-800 text-white px-3 py-1 rounded"
-            value={activeTheme.name}
-            onChange={(e) => {
-              const theme = getThemeByName(e.target.value)
-              setActiveTheme(theme)
-              setLocalDeck((prev) => (prev ? { ...prev, themeName: theme.name } : prev))
+      {/* Columns, left to right: inspector, thumbnails, canvas. The chat sits to their left. */}
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {inspectorOpen ? <aside aria-label="Inspector" className="flex min-h-0 w-[300px] shrink-0 flex-col overflow-y-auto border-r border-line bg-surface">
+          <div className="flex items-start justify-between gap-2 border-b border-line px-5 py-4">
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Inspector</div>
+              <div className="mt-1 text-sm font-semibold text-ink">Gelişmiş ayarlar</div>
+            </div>
+            <button type="button" className="ui-btn" aria-label="Inspector panelini kapat" onClick={() => setInspectorOpen(false)}>✕</button>
+          </div>
+          {activeSlide ? (
+            <ActiveSlideEditor
+              slide={activeSlide}
+              selectedElementId={primaryId}
+              onSelectElement={selectElement}
+              onChange={updateSlide}
+              onRegenerateText={() => regenerate("text")}
+              onRegenerateImagePrompt={() => regenerate("imagePrompt")}
+            />
+          ) : null}
+          <div className="space-y-3 border-t border-line p-5">
+            <div className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Sunum bilgileri</div>
+            {([["topic", "Konu", "Örn: Yapay zeka ile eğitim"], ["audience", "Hedef kitle", "Örn: Üniversite öğrencileri"], ["tone", "Ton", "Örn: Kurumsal, net"]] as const).map(([key, label, placeholder]) => (
+              <label key={key} className="block text-xs text-muted">
+                {label}
+                <input
+                  value={meta[key] ?? ""}
+                  onChange={(e) => updateMeta({ [key]: e.target.value })}
+                  className="mt-1 w-full rounded border border-line bg-subtle px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                  placeholder={placeholder}
+                />
+              </label>
+            ))}
+          </div>
+        </aside> : null}
+
+        {rail.open ? (
+          <SlideList
+            slides={localDeck.slides}
+            activeId={activeId ?? localDeck.slides[0]?.id ?? ""}
+            theme={canvasTheme}
+            onSelect={setActiveId}
+            onReorder={(slides) => {
+              setLocalDeck((prev) => (prev ? { ...prev, slides } : prev))
+              editRevision.current += 1
               setIsDirty(true)
             }}
+          />
+        ) : null}
+
+        <div ref={stageRef} aria-label="Slayt alanı" className="min-h-0 min-w-0 flex-1 overflow-auto bg-app">
+          <div
+            className={`mx-auto my-4 flex flex-col ${locked ? "pointer-events-none opacity-70" : ""}`}
+            style={{ width: fitWidth ? fitWidth * zoom : "100%" }}
           >
-            {slideThemes.map((t) => (
-              <option key={t.name} value={t.name}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="grid grid-cols-3 gap-3">
-          <div>
-            <div className="text-[11px] text-zinc-400 mb-1">Topic</div>
-            <input
-              value={meta.topic ?? ""}
-              onChange={(e) => updateMeta({ topic: e.target.value })}
-              className="w-full rounded bg-zinc-800 px-3 py-2 text-sm text-white border border-zinc-700 focus:outline-none focus:border-zinc-500"
-              placeholder="Örn: Yapay zeka ile eğitim"
-            />
-          </div>
-          <div>
-            <div className="text-[11px] text-zinc-400 mb-1">Audience</div>
-            <input
-              value={meta.audience ?? ""}
-              onChange={(e) => updateMeta({ audience: e.target.value })}
-              className="w-full rounded bg-zinc-800 px-3 py-2 text-sm text-white border border-zinc-700 focus:outline-none focus:border-zinc-500"
-              placeholder="Örn: Üniversite öğrencileri"
-            />
-          </div>
-          <div>
-            <div className="text-[11px] text-zinc-400 mb-1">Tone</div>
-            <input
-              value={meta.tone ?? ""}
-              onChange={(e) => updateMeta({ tone: e.target.value })}
-              className="w-full rounded bg-zinc-800 px-3 py-2 text-sm text-white border border-zinc-700 focus:outline-none focus:border-zinc-500"
-              placeholder="Örn: Kurumsal, net, ikna edici"
-            />
-          </div>
-        </div>
-      </div>
-
-      <div className="flex flex-1 overflow-hidden">
-        <SlideList
-          slides={localDeck.slides}
-          activeId={activeId ?? localDeck.slides[0]?.id ?? ""}
-          themeName={localDeck.themeName}
-          onSelect={setActiveId}
-          onReorder={(slides) => {
-            setLocalDeck((prev) => (prev ? { ...prev, slides } : prev))
-            setIsDirty(true)
-          }}
-        />
-
-        <div className="flex flex-1 flex-col items-center overflow-auto bg-zinc-800">
-          <div className="my-10 aspect-video w-full max-w-5xl rounded-xl bg-white shadow-2xl">
-            {activeSlide ? (
-              <ActiveSlideView slide={activeSlide} theme={activeTheme} onChange={updateSlide} />
-            ) : (
-              <div className="flex h-full items-center justify-center text-zinc-400">Slide seçilmedi</div>
-            )}
-          </div>
-
-          <div className="w-full max-w-5xl px-6 pb-10">
-            {activeSlide ? (
-              <ActiveSlideEditor slide={activeSlide} documentId={deckId} onChange={updateSlide} />
-            ) : null}
+            <div className="mb-3 flex w-full items-center justify-between gap-3 text-xs text-muted">
+              <span className="shrink-0 font-medium">Slayt {Math.max(1, localDeck.slides.findIndex((slide) => slide.id === activeSlide?.id) + 1)} / {localDeck.slides.length}</span>
+              <span className="truncate">Metni düzenlemek için çift tıklayın · 16:9 · {themeChoice.label}</span>
+            </div>
+            <div className="aspect-video w-full overflow-hidden rounded-xl shadow-app ring-1 ring-line-strong">
+              {activeSlide ? (
+                <ActiveSlideView
+                  slide={activeSlide}
+                  theme={canvasTheme}
+                  selectedIds={selection}
+                  onSelectElement={selectElement}
+                  onChange={updateSlide}
+                  showGrid={showGrid}
+                  snapToGrid={snapToGrid}
+                  generateImages={!locked}
+                  toolsHost={toolsHost}
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center text-muted">Slayt seçilmedi</div>
+              )}
+            </div>
+            {/* The tools of the selected picture. */}
+            <div ref={setToolsHost} />
           </div>
         </div>
       </div>

@@ -1,3 +1,5 @@
+import type { PresentationElement } from "@/types/slide"
+
 export type ExportSlide = {
   id?: string
   title?: string
@@ -6,6 +8,8 @@ export type ExportSlide = {
   imageUrl?: string
   imageData?: string
   layout?: string
+  elements?: PresentationElement[]
+  background?: { color?: string; imageUrl?: string }
   [key: string]: unknown
 }
 
@@ -32,6 +36,8 @@ function normalizeSlides(value: unknown): ExportSlide[] {
       imageUrl: typeof slide.imageUrl === "string" ? slide.imageUrl : undefined,
       imageData: typeof slide.imageData === "string" ? slide.imageData : undefined,
       layout: typeof slide.layout === "string" ? slide.layout : undefined,
+      elements: Array.isArray(slide.elements) ? slide.elements as PresentationElement[] : undefined,
+      background: asRecord(slide.background) as ExportSlide["background"],
     }]
   })
 }

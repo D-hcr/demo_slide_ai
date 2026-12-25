@@ -1,8 +1,7 @@
 // app/generate/page.tsx
-import GenerateClient from "./GenerateClient"
+import { redirect } from "next/navigation"
 
-export const dynamic = "force-dynamic"
-
+/** The old generator is now the "Yeni sunum" composer. */
 export default function GeneratePage() {
-  return <GenerateClient />
+  redirect("/new")
 }

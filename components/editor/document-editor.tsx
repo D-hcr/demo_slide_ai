@@ -18,7 +18,10 @@ export default function DocumentEditor({
   const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
 
   useEffect(() => {
-    setStatus("saving");
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) setStatus("saving");
+    });
 
     const timeout = setTimeout(async () => {
       await fetch(`/api/documents/${id}`, {
@@ -35,7 +38,10 @@ export default function DocumentEditor({
       setStatus("saved");
     }, 800);
 
-    return () => clearTimeout(timeout);
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+    };
   }, [title, content, id]);
 
   return (

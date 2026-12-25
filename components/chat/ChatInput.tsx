@@ -1,52 +1,94 @@
 "use client"
 
-import { useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
+import { CHAT_INPUT_MAX_HEIGHT, CHAT_INPUT_MIN_HEIGHT, chatInputHeight } from "@/lib/ui/chatInput"
 
 export default function ChatInput({
   onSend,
   disabled,
+  onCancel,
+  progressLabel,
+  rateLimitRemaining,
 }: {
-  onSend: (text: string) => void
+  onSend: (text: string) => Promise<void>
   disabled?: boolean
+  onCancel?: () => void
+  progressLabel?: string
+  rateLimitRemaining?: number
 }) {
+  // The pending guard is intentionally part of both controls: disabled={disabled || pending}.
   const [text, setText] = useState("")
+  const pendingRef = useRef(false)
+  const [pending, setPending] = useState(false)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const waiting = (rateLimitRemaining ?? 0) > 0
 
-  function handleSend() {
-    if (!text.trim()) return
-    onSend(text.trim())
+  // Grows with the text up to a limit, then scrolls.
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current
+    if (!textarea) return
+    textarea.style.height = "auto"
+    textarea.style.height = `${chatInputHeight(textarea.scrollHeight + textarea.offsetHeight - textarea.clientHeight)}px`
+  }, [text])
+
+  async function handleSend() {
+    if (disabled || pendingRef.current || waiting || !text.trim()) return
+    pendingRef.current = true
+    setPending(true)
+    const message = text.trim()
     setText("")
+    try {
+      await onSend(message)
+    } finally {
+      pendingRef.current = false
+      setPending(false)
+    }
   }
 
   return (
-    <div className="border-t border-zinc-800 p-4 bg-zinc-950">
-      <div className="flex gap-2">
-        <textarea
-          rows={1}
-          placeholder="Sunum konusu yaz… (örn: Yapay Zeka ve Gelecek)"
-          value={text}
-          disabled={disabled}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault()
-              handleSend()
-            }
-          }}
-          className="
-            flex-1 resize-none rounded-xl bg-zinc-900 px-4 py-3
-            text-sm text-zinc-100 placeholder:text-zinc-500
-            focus:outline-none focus:ring-2 focus:ring-blue-600
-          "
-        />
+    <div className="border-t border-line bg-surface p-3">
+      {progressLabel ? (
+        <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-accent/40 bg-accent-soft px-3 py-2 text-xs text-accent-ink" role="status">
+          <span>{progressLabel}</span>
+          {onCancel ? (
+            <button type="button" onClick={onCancel} className="ui-btn">
+              İptal
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {waiting ? (
+        <div className="mb-3 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning" role="status">
+          AI servisi yoğun. Yeniden denemek için {rateLimitRemaining} saniye bekleyin.
+        </div>
+      ) : null}
+      <textarea
+        ref={textareaRef}
+        rows={3}
+        aria-label="Sohbet komutu"
+        placeholder="Ne değiştireyim? Örn: 5. slaydın görselini yenile"
+        value={text}
+        disabled={disabled || pending || waiting}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            handleSend()
+          }
+        }}
+        className="ui-input block resize-none overflow-y-auto leading-5"
+        style={{ minHeight: CHAT_INPUT_MIN_HEIGHT, maxHeight: CHAT_INPUT_MAX_HEIGHT }}
+      />
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <span className="text-xs text-muted">Enter gönderir · Shift+Enter yeni satır</span>
         <button
+          type="button"
           onClick={handleSend}
-          disabled={disabled}
-          className="
-            rounded-xl bg-blue-600 px-4 py-3 text-sm font-medium
-            text-white hover:bg-blue-700 disabled:opacity-50
-          "
+          disabled={disabled || pending || waiting || !text.trim()}
+          aria-busy={pending}
+          className="ui-btn-primary ui-lg shrink-0"
         >
-          Gönder
+          {waiting ? `Bekleyin (${rateLimitRemaining})` : "Gönder"}
         </button>
       </div>
     </div>

@@ -3,14 +3,13 @@ import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { db, schema } from "@/db"
 import { and, eq } from "drizzle-orm"
-import { getThemeByName } from "@/lib/slideThemes"
-import {
-  extractSlidesFromContent,
-  getExportDebugInfo,
-  type ExportSlide,
-} from "@/lib/export/slidesExtract"
+import { resolveDeckTheme } from "@/lib/theme/customTheme"
+import { extractSlidesStateFromDoc } from "@/lib/artifacts/slidesArtifact"
+import type { ExportSlide } from "@/lib/export/slidesExtract"
 import { buildPptxBuffer } from "@/lib/export/pptxTemplate"
 import { toDataUri } from "@/lib/export/imageData"
+import { apiErrorResponse, createRequestId } from "@/server/api/errors"
+import { documentIdSchema } from "@/server/validation/schemas"
 
 export const dynamic = "force-dynamic"
 
@@ -18,22 +17,6 @@ function safeFilename(name: string) {
   const base = (name || "sunum").trim()
   const cleaned = base.replace(/[\/\\:*?"<>|]+/g, "-")
   return cleaned.slice(0, 120) || "sunum"
-}
-
-type JsonRecord = Record<string, unknown>
-
-function asRecord(value: unknown): JsonRecord | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as JsonRecord
-    : null
-}
-
-function safeJson(raw: unknown): JsonRecord | null {
-  if (!raw) return null
-  if (typeof raw === "string") {
-    try { return asRecord(JSON.parse(raw)) } catch { return null }
-  }
-  return asRecord(raw)
 }
 
 function normalizeLayoutForExport(s: ExportSlide) {
@@ -44,11 +27,16 @@ function normalizeLayoutForExport(s: ExportSlide) {
   return "text-left"
 }
 
-export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
+  const requestId = createRequestId()
   const session = await auth()
-  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  if (!session?.user?.id) {
+    return apiErrorResponse("AUTHENTICATION_REQUIRED", "Authentication required.", 401, requestId)
+  }
 
-  const { id } = await context.params
+  const parsedId = documentIdSchema.safeParse((await context.params).id)
+  if (!parsedId.success) return apiErrorResponse("INVALID_REQUEST", "Invalid document ID.", 400, requestId)
+  const id = parsedId.data
 
   const rows = await db
     .select({
@@ -56,6 +44,7 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
       title: schema.documents.title,
       themeName: schema.documents.themeName,
       content: schema.documents.content,
+      version: schema.documents.version,
       userId: schema.documents.userId,
     })
     .from(schema.documents)
@@ -63,40 +52,24 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
     .limit(1)
 
   const doc = rows[0]
-  if (!doc) return NextResponse.json({ error: "Not found" }, { status: 404 })
+  if (!doc) return apiErrorResponse("NOT_FOUND", "Resource not found.", 404, requestId)
 
-  const rawContent = doc.content
-  const slides = extractSlidesFromContent(rawContent)
-
-  if (!slides.length) {
-    const isDev = process.env.NODE_ENV !== "production"
-    return NextResponse.json(
-      isDev ? { error: "No slides to export", debug: getExportDebugInfo(rawContent) } : { error: "No slides to export" },
-      { status: 400 }
-    )
+  // The editor names the revision it has saved, so a stale deck is never exported.
+  const requestedVersion = new URL(req.url).searchParams.get("version")
+  if (requestedVersion !== null && Number(requestedVersion) !== doc.version) {
+    return apiErrorResponse("CONFLICT", "Sunum başka bir yerde değişti. Sayfayı yenileyip tekrar dışa aktarın.", 409, requestId)
   }
 
-  // meta update
-  const rawObj = safeJson(rawContent)
-  if (rawObj) {
-    const artifact = asRecord(rawObj.artifact) ?? {}
-    const meta = asRecord(artifact.meta) ?? {}
-    await db
-      .update(schema.documents)
-      .set({
-        content: {
-          ...rawObj,
-          artifact: {
-            ...artifact,
-            meta: {
-              ...meta,
-              lastAction: "export",
-            },
-          },
-        },
-        updatedAt: new Date(),
-      })
-      .where(and(eq(schema.documents.id, doc.id), eq(schema.documents.userId, session.user.id)))
+  // Export the same canonical slides the editor renders. Reading never writes the document.
+  const slides = extractSlidesStateFromDoc(doc).state.deck.slides as ExportSlide[]
+
+  if (!slides.length) {
+    return apiErrorResponse(
+      "INVALID_REQUEST",
+      "No slides to export.",
+      400,
+      requestId
+    )
   }
 
   // imageData embed
@@ -105,11 +78,17 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
       const imageUrl = typeof s.imageUrl === "string" ? s.imageUrl : ""
       const alreadyData = imageUrl.startsWith("data:") ? imageUrl : ""
       const imageData = alreadyData || (imageUrl ? await toDataUri(imageUrl) : "")
-      return { ...s, layout: normalizeLayoutForExport(s), imageData: imageData || "" }
+      const elements = await Promise.all((s.elements ?? []).map(async (element) => ({
+        ...element,
+        ...(element.type === "image" && element.imageUrl
+          ? { imageUrl: await toDataUri(element.imageUrl) }
+          : {}),
+      })))
+      return { ...s, layout: normalizeLayoutForExport(s), imageData: imageData || "", elements }
     })
   )
 
-  const theme = getThemeByName(doc.themeName ?? "Default")
+  const theme = resolveDeckTheme(extractSlidesStateFromDoc(doc).state.deck)
   const buffer = await buildPptxBuffer({
     slides: prepared,
     theme,
@@ -118,7 +97,8 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
 
   const filename = encodeURIComponent(safeFilename(doc.title) + ".pptx")
 
-  return new NextResponse(buffer, {
+  const pptxBody = new Uint8Array(buffer).buffer
+  return new NextResponse(pptxBody, {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
       "Content-Disposition": `attachment; filename*=UTF-8''${filename}`,

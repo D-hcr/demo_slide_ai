@@ -2,7 +2,7 @@ export async function updateDocument(
   id: string,
   data: {
     title?: string
-    slides?: any[]
+    slides?: unknown[]
     themeName?: string
   }
 ) {

@@ -1,87 +1,84 @@
-// /app/api/slides/regenerate/route.ts
 import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { db, schema } from "@/db"
 import { and, eq } from "drizzle-orm"
 import { regenerateSlideText, regenerateSlideImagePrompt } from "@/lib/groq"
-import type { Slide } from "@/types/slide"
 import {
   buildSlidesArtifactEnvelope,
   extractSlidesStateFromDoc,
   pushSnapshot,
 } from "@/lib/artifacts/slidesArtifact"
+import { ApiError, apiErrorResponse, createRequestId, handleApiError } from "@/server/api/errors"
+import { parseJsonRequest } from "@/server/validation/request"
+import { regenerateSlideRequestSchema, slideSchema } from "@/server/validation/schemas"
+import { synchronizeSlideElements } from "@/lib/presentation/canonical"
 
-export async function POST(req: Request) {
-  const session = await auth()
-  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+export async function POST(request: Request) {
+  const requestId = createRequestId()
+  try {
+    const session = await auth()
+    if (!session?.user?.id) {
+      return apiErrorResponse("AUTHENTICATION_REQUIRED", "Authentication required.", 401, requestId)
+    }
+    const input = await parseJsonRequest(request, regenerateSlideRequestSchema)
+    const rows = await db
+      .select({
+        id: schema.documents.id,
+        title: schema.documents.title,
+        themeName: schema.documents.themeName,
+        content: schema.documents.content,
+        version: schema.documents.version,
+      })
+      .from(schema.documents)
+      .where(and(eq(schema.documents.id, input.documentId), eq(schema.documents.userId, session.user.id)))
+      .limit(1)
+    const document = rows[0]
+    if (!document) return apiErrorResponse("NOT_FOUND", "Resource not found.", 404, requestId)
 
-  const body = await req.json().catch(() => null)
-  const { documentId, slideId, mode } = body ?? {}
-
-  if (!documentId || !slideId || (mode !== "text" && mode !== "imagePrompt")) {
-    return NextResponse.json({ error: "Invalid payload" }, { status: 400 })
-  }
-
-  const rows = await db
-    .select({
-      id: schema.documents.id,
-      title: schema.documents.title,
-      themeName: schema.documents.themeName,
-      content: schema.documents.content,
-      version: schema.documents.version,
-      userId: schema.documents.userId,
+    const extracted = extractSlidesStateFromDoc(document)
+    const index = extracted.state.deck.slides.findIndex((slide) => slide.id === input.slideId)
+    if (index === -1) return apiErrorResponse("NOT_FOUND", "Resource not found.", 404, requestId)
+    const target = extracted.state.deck.slides[index]
+    const patch = input.mode === "text"
+      ? await regenerateSlideText(target, extracted.state.deck.meta)
+      : await regenerateSlideImagePrompt(target, extracted.state.deck.meta)
+    const updatedSlide = synchronizeSlideElements(target, slideSchema.parse({ ...target, ...patch }))
+    const slides = extracted.state.deck.slides.map((slide, slideIndex) =>
+      slideIndex === index ? updatedSlide : slide
+    )
+    const nextDeck = { ...extracted.state.deck, slides }
+    const nextState = pushSnapshot({ ...extracted.state, deck: nextDeck }, extracted.state.deck)
+    const envelope = buildSlidesArtifactEnvelope({
+      docId: document.id,
+      title: nextDeck.title,
+      themeName: nextDeck.themeName,
+      state: nextState,
+      prevArtifact: extracted.artifact,
+      bumpVersion: true,
+      lastAction: "regenerate",
     })
-    .from(schema.documents)
-    .where(and(eq(schema.documents.id, documentId), eq(schema.documents.userId, session.user.id)))
-    .limit(1)
+    const nextVersion = (document.version ?? 1) + 1
 
-  const doc = rows[0]
-  if (!doc) return NextResponse.json({ error: "Not found" }, { status: 404 })
-
-  const extracted = extractSlidesStateFromDoc(doc as any)
-  const deck = extracted.state.deck
-  const meta = deck.meta
-  const slides: Slide[] = Array.isArray(deck.slides) ? deck.slides : []
-
-  const idx = slides.findIndex((s) => s.id === slideId)
-  if (idx === -1) return NextResponse.json({ error: "Slide not found" }, { status: 404 })
-
-  const target = slides[idx]
-
-  let patch: Partial<Slide> = {}
-  if (mode === "text") patch = await regenerateSlideText(target, meta)
-  if (mode === "imagePrompt") patch = await regenerateSlideImagePrompt(target, meta)
-
-  const nextSlides = slides.map((s, i) => (i === idx ? { ...s, ...patch } : s))
-  const nextDeck = { ...deck, slides: nextSlides }
-
-  const nextState = pushSnapshot({ ...extracted.state, deck: nextDeck }, extracted.state.deck)
-
-  const env = buildSlidesArtifactEnvelope({
-    docId: doc.id,
-    title: nextDeck.title,
-    themeName: nextDeck.themeName,
-    state: nextState,
-    prevArtifact: extracted.artifact,
-    bumpVersion: true,
-    lastAction: "regenerate",
-  })
-
-  const nextVersion = (doc.version ?? 1) + 1
-
-  await db
-    .update(schema.documents)
-    .set({
-      content: env as any,
+    const updated = await db.update(schema.documents).set({
+      content: envelope,
       version: nextVersion,
       updatedAt: new Date(),
-    })
-    .where(and(eq(schema.documents.id, doc.id), eq(schema.documents.userId, session.user.id)))
+    }).where(and(
+      eq(schema.documents.id, document.id),
+      eq(schema.documents.userId, session.user.id),
+      eq(schema.documents.version, document.version)
+    )).returning()
+    if (updated.length !== 1) {
+      throw new ApiError("CONFLICT", 409, "Document changed while this slide was being regenerated. Reload before retrying.")
+    }
 
-  return NextResponse.json({
-    slide: nextSlides[idx],
-    version: nextVersion,
-    pastLen: nextState.past.length,
-    futureLen: nextState.future.length,
-  })
+    return NextResponse.json({
+      slide: updatedSlide,
+      version: nextVersion,
+      pastLen: nextState.past.length,
+      futureLen: nextState.future.length,
+    }, { headers: { "x-request-id": requestId } })
+  } catch (error) {
+    return handleApiError(error, requestId)
+  }
 }

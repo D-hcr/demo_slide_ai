@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   fetchImageAsDataUri,
+  fetchVerifiedImage,
   validateImageUrl,
 } from "../../lib/export/imageData"
+import { readFile } from "node:fs/promises"
 
 const productionEnv = {
   NODE_ENV: "production",
@@ -10,6 +12,14 @@ const productionEnv = {
   APP_ORIGIN: "https://app.example.com",
 }
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+function verifiedPng(width = 1280, height = 720, size = 1_100) {
+  const bytes = Buffer.alloc(size)
+  Buffer.from(png).copy(bytes)
+  bytes.writeUInt32BE(width, 16)
+  bytes.writeUInt32BE(height, 20)
+  return bytes
+}
 
 function imageResponse(
   body: BodyInit | null = png.buffer,
@@ -150,5 +160,30 @@ describe("SSRF-safe image retrieval", () => {
     await vi.advanceTimersByTimeAsync(50)
     await assertion
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it("accepts only a non-trivial image with readable minimum dimensions", async () => {
+    const bytes = verifiedPng()
+    await expect(fetchVerifiedImage("https://images.example.com/a.png", {
+      env: productionEnv,
+      fetchImpl: async () => imageResponse(bytes),
+    })).resolves.toMatchObject({ mimeType: "image/png", width: 1280, height: 720, byteLength: bytes.length })
+
+    await expectSecurityCode(fetchVerifiedImage("https://images.example.com/tiny.png", {
+      env: productionEnv,
+      fetchImpl: async () => imageResponse(verifiedPng(64, 64)),
+    }), "IMAGE_DIMENSIONS_TOO_SMALL")
+    await expectSecurityCode(fetchVerifiedImage("https://images.example.com/empty.png", {
+      env: productionEnv,
+      fetchImpl: async () => imageResponse(new Uint8Array()),
+    }), "INVALID_SIGNATURE")
+  })
+
+  it("keeps failed generation retryable and never persists before browser decoding", async () => {
+    const source = await readFile("components/slides/SlideImage.tsx", "utf8")
+    expect(source).toContain('setStatus("failed")')
+    expect(source).toContain("displayedUrl === failedUrl")
+    expect(source).toContain("Tekrar dene")
+    expect(source.indexOf("await requestGeneratedImage(")).toBeLessThan(source.indexOf("onGeneratedRef.current?.(value.imageUrl)"))
   })
 })

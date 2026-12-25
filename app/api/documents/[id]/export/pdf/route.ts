@@ -2,12 +2,15 @@ import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { db, schema } from "@/db"
 import { and, eq } from "drizzle-orm"
-import { getThemeByName } from "@/lib/slideThemes"
-import { extractSlidesFromContent, getExportDebugInfo } from "@/lib/export/slidesExtract"
+import { resolveDeckTheme } from "@/lib/theme/customTheme"
+import { extractSlidesStateFromDoc } from "@/lib/artifacts/slidesArtifact"
+import type { ExportSlide } from "@/lib/export/slidesExtract"
 import { buildSlidesHtml } from "@/lib/export/pdfTemplate"
 import { toDataUri } from "@/lib/export/imageData"
-import { renderPdfViaWorker } from "@/lib/export/pdfClient"
+import { PdfRenderError, renderPdfViaWorker } from "@/lib/export/pdfClient"
 import { resolvePdfRendererTarget } from "@/lib/export/pdfRuntime"
+import { apiErrorResponse, createRequestId } from "@/server/api/errors"
+import { documentIdSchema } from "@/server/validation/schemas"
 
 export const maxDuration = 120
 export const dynamic = "force-dynamic"
@@ -19,33 +22,22 @@ function safeFilename(name: string) {
   return cleaned.slice(0, 120) || "sunum"
 }
 
-type JsonRecord = Record<string, unknown>
+const START_WORKER_COMMAND = "npm --prefix workers/pdf-renderer run dev"
 
-function asRecord(value: unknown): JsonRecord | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as JsonRecord
-    : null
+function logPdfFailure(requestId: string, code: string) {
+  console.warn(JSON.stringify({ component: "pdf-export", requestId, code, startWorker: START_WORKER_COMMAND }))
 }
 
-function safeJson(raw: unknown): JsonRecord | null {
-  if (!raw) return null
-  if (typeof raw === "string") {
-    try {
-      return asRecord(JSON.parse(raw))
-    } catch {
-      return null
-    }
-  }
-  return asRecord(raw)
-}
-
-export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
+  const requestId = createRequestId()
   const session = await auth()
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    return apiErrorResponse("AUTHENTICATION_REQUIRED", "Authentication required.", 401, requestId)
   }
 
-  const { id } = await context.params
+  const parsedId = documentIdSchema.safeParse((await context.params).id)
+  if (!parsedId.success) return apiErrorResponse("INVALID_REQUEST", "Invalid document ID.", 400, requestId)
+  const id = parsedId.data
 
   const rows = await db
     .select({
@@ -53,6 +45,7 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
       title: schema.documents.title,
       themeName: schema.documents.themeName,
       content: schema.documents.content,
+      version: schema.documents.version,
       userId: schema.documents.userId,
     })
     .from(schema.documents)
@@ -60,62 +53,66 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
     .limit(1)
 
   const doc = rows[0]
-  if (!doc) return NextResponse.json({ error: "Not found" }, { status: 404 })
+  if (!doc) return apiErrorResponse("NOT_FOUND", "Resource not found.", 404, requestId)
 
-  const rawContent = doc.content
-  const slides = extractSlidesFromContent(rawContent)
-
-  if (!slides.length) {
-    const isDev = process.env.NODE_ENV !== "production"
-    return NextResponse.json(
-      isDev ? { error: "No slides to export", debug: getExportDebugInfo(rawContent) } : { error: "No slides to export" },
-      { status: 400 }
-    )
+  // The editor names the revision it has saved, so a stale deck is never exported.
+  const requestedVersion = new URL(req.url).searchParams.get("version")
+  if (requestedVersion !== null && Number(requestedVersion) !== doc.version) {
+    return apiErrorResponse("CONFLICT", "Sunum başka bir yerde değişti. Sayfayı yenileyip tekrar dışa aktarın.", 409, requestId)
   }
 
-  // meta update (scoped)
-  const rawObj = safeJson(rawContent)
-  if (rawObj) {
-    const artifact = asRecord(rawObj.artifact) ?? {}
-    const meta = asRecord(artifact.meta) ?? {}
-    await db
-      .update(schema.documents)
-      .set({
-        content: {
-          ...rawObj,
-          artifact: {
-            ...artifact,
-            meta: {
-              ...meta,
-              lastAction: "export",
-              lastExport: "pdf",
-            },
-          },
-        },
-        updatedAt: new Date(),
-      })
-      .where(and(eq(schema.documents.id, doc.id), eq(schema.documents.userId, session.user.id)))
+  // Export the same canonical slides the editor renders. Reading never writes the document.
+  const slides = extractSlidesStateFromDoc(doc).state.deck.slides as ExportSlide[]
+
+  if (!slides.length) {
+    return apiErrorResponse(
+      "INVALID_REQUEST",
+      "No slides to export.",
+      400,
+      requestId
+    )
   }
 
   // images to data-uri (PDF dış istek azalır)
   const slidesWithImages = await Promise.all(
     slides.map(async (s) => {
       const url = typeof s.imageUrl === "string" ? s.imageUrl : ""
-      if (!url) return s
-      const data = await toDataUri(url, { timeoutMs: 25_000 })
-      return { ...s, imageUrl: data }
+      const data = url ? await toDataUri(url, { timeoutMs: 25_000 }) : ""
+      const elements = await Promise.all((s.elements ?? []).map(async (element) => ({
+        ...element,
+        ...(element.type === "image" && element.imageUrl
+          ? { imageUrl: await toDataUri(element.imageUrl, { timeoutMs: 25_000 }) }
+          : {}),
+      })))
+      return { ...s, ...(data ? { imageUrl: data } : {}), elements }
     })
   )
 
-  const theme = getThemeByName(doc.themeName ?? "Default")
+  const theme = resolveDeckTheme(extractSlidesStateFromDoc(doc).state.deck)
   const html = buildSlidesHtml(slidesWithImages, theme)
 
   let pdfBuffer: Uint8Array
   try {
     const target = await resolvePdfRendererTarget()
     pdfBuffer = await renderPdfViaWorker({ target, html })
-  } catch {
-    return NextResponse.json({ error: "PDF export is temporarily unavailable" }, { status: 503 })
+  } catch (error) {
+    // A rejection from a running renderer is different from having no renderer at all.
+    if (error instanceof PdfRenderError) {
+      logPdfFailure(requestId, error.code)
+      return apiErrorResponse(
+        "PDF_RENDER_FAILED",
+        `PDF oluşturulamadı (${error.code}). PPTX olarak indirebilir veya tekrar deneyebilirsiniz.`,
+        error.status === 504 ? 504 : 502,
+        requestId
+      )
+    }
+    logPdfFailure(requestId, "PDF_WORKER_UNAVAILABLE")
+    return apiErrorResponse(
+      "PDF_WORKER_UNAVAILABLE",
+      `PDF alınamadı: PDF oluşturma servisi (worker) çalışmıyor. Ayrı bir terminalde “${START_WORKER_COMMAND}” komutuyla başlatıp tekrar deneyin. PPTX indirme bundan etkilenmez.`,
+      503,
+      requestId
+    )
   }
 
   const filename = encodeURIComponent(safeFilename(doc.title) + ".pdf")
