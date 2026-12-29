@@ -6,7 +6,7 @@ import { resolveDeckTheme } from "@/lib/theme/customTheme"
 import { extractSlidesStateFromDoc } from "@/lib/artifacts/slidesArtifact"
 import type { ExportSlide } from "@/lib/export/slidesExtract"
 import { buildSlidesHtml } from "@/lib/export/pdfTemplate"
-import { toDataUri } from "@/lib/export/imageData"
+import { exportImageResolver } from "@/server/knowledge/assets"
 import { PdfRenderError, renderPdfViaWorker } from "@/lib/export/pdfClient"
 import { resolvePdfRendererTarget } from "@/lib/export/pdfRuntime"
 import { apiErrorResponse, createRequestId } from "@/server/api/errors"
@@ -74,6 +74,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   }
 
   // images to data-uri (PDF dış istek azalır)
+  const toDataUri = exportImageResolver(session.user.id)
   const slidesWithImages = await Promise.all(
     slides.map(async (s) => {
       const url = typeof s.imageUrl === "string" ? s.imageUrl : ""

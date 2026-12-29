@@ -1,14 +1,15 @@
-import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm"
+import { and, desc, eq, isNull, notInArray, or, sql } from "drizzle-orm"
 import { db, schema } from "@/db"
 import { getThemeByName } from "@/lib/slideThemes"
 import { THEME_LIBRARY_TYPE } from "@/server/theme/library"
+import { DRAFT_TYPE } from "./drafts"
 import type { Presentation } from "@/components/sidebar/PresentationList"
 
 /** The user's presentations; other rows kept in `documents` are not presentations. */
 export function ownedPresentations(userId: string) {
   return and(
     eq(schema.documents.userId, userId),
-    or(isNull(schema.documents.artifactType), ne(schema.documents.artifactType, THEME_LIBRARY_TYPE)),
+    or(isNull(schema.documents.artifactType), notInArray(schema.documents.artifactType, [THEME_LIBRARY_TYPE, DRAFT_TYPE])),
   )
 }
 

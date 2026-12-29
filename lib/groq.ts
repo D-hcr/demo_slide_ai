@@ -21,7 +21,7 @@ import {
   type GeneratedDeck,
 } from "@/server/validation/schemas"
 import { AiError } from "@/server/ai/errors"
-import { analyzePresentationQuality, problematicSlideIndexes, removeGenericFiller } from "@/server/ai/presentationQuality"
+import { analyzePresentationQuality, problematicSlideIndexes, settleSlide } from "@/server/ai/presentationQuality"
 import { pickThemeForTopic } from "@/lib/slideThemes"
 import { logAiEvent } from "@/server/ai/logger"
 import { plannerFormat, composerFormat, addedSlidesFormat } from "@/server/ai/presentationFormat"
@@ -62,6 +62,8 @@ async function runValidatedAi<Schema extends z.ZodType>(args: {
   maxInvalidRetries?: 0 | 1
   batchIndex?: number
   expectedPlan?: AiPlanEntry[]
+  promptType: string
+  modelRole?: "planner" | "composer" | "chat"
 }) {
   const messages: AiMessage[] = [
     { role: "system", content: args.systemMessage ?? JSON_SYSTEM_MESSAGE },
@@ -82,6 +84,8 @@ async function runValidatedAi<Schema extends z.ZodType>(args: {
     maxInvalidRetries: args.maxInvalidRetries,
     batchIndex: args.batchIndex,
     expectedPlan: args.expectedPlan,
+    promptType: args.promptType,
+    modelRole: args.modelRole,
   })
 }
 
@@ -138,10 +142,10 @@ function fallbackSlide(
   topic: string,
 ) {
   const title = clipAtWord(planned.keyMessage || planned.purpose, LIMITS.slideTitleCharacters)
-  const bullets = [
-    clipAtWord(planned.keyMessage, LIMITS.bulletCharacters),
-    clipAtWord(planned.purpose, LIMITS.bulletCharacters),
-  ].filter(Boolean)
+  // Written from the plan's own facts; the key message and purpose stand in when it has none.
+  const bullets = (planned.points?.length ? planned.points : [planned.keyMessage, planned.purpose])
+    .map((point) => clipAtWord(point, LIMITS.bulletCharacters))
+    .filter(Boolean)
   const imagePrompt = normalizeImagePrompt([
     planned.visualIdea,
     topic,
@@ -176,10 +180,12 @@ function validateQuality(deck: GeneratedDeck, config: AiConfig, requestId?: stri
     stage: "response_validation",
     aiStage: "quality-check",
     schemaVersion: PRESENTATION_SCHEMA_VERSION,
-    model: config.model,
+    model: config.models?.composer ?? config.model,
     appRequestId: requestId,
     elapsedMs: Date.now() - startedAt,
-    ...(issues.length ? { errorCode: "AI_RESPONSE_INVALID" } : {}),
+    promptType: "quality_check",
+    validationResult: issues.length ? "issues" : "valid",
+    issueCount: issues.length,
   })
   return issues
 }
@@ -206,8 +212,9 @@ export async function generateSlides(
       }, "Plan needs a clear opening, a conclusion and varied layouts"),
       prompt: buildPresentationPlannerPrompt(topic, meta),
       temperature: 0.35,
-      maxOutputTokens: slideCount && slideCount > 10 ? 2_800 : 2_200,
+      maxOutputTokens: slideCount && slideCount > 10 ? 3_600 : 3_000,
       aiStage: "planner",
+      promptType: "deck_plan",
       structuredOutput: { name: "presentation_plan", schema: plannerFormat },
       options: runtime,
       deadline,
@@ -231,6 +238,7 @@ export async function generateSlides(
         temperature: 0.55,
         maxOutputTokens: 1_800,
         aiStage: "composer",
+        promptType: "slide_batch",
         structuredOutput: { name: "presentation_slide_batch", schema: composerFormat },
         options: runtime,
         deadline,
@@ -250,6 +258,7 @@ export async function generateSlides(
             temperature: 0.55,
             maxOutputTokens: 1_200,
             aiStage: "composer",
+            promptType: "single_slide",
             structuredOutput: { name: "presentation_slide_batch", schema: composerFormat },
             options: runtime,
             deadline,
@@ -295,17 +304,16 @@ export async function generateSlides(
     .filter((index) => index >= 0))
   const indexes = problematicSlideIndexes(issues).filter((index) => !fallbackIndexes.has(index))
   if (indexes.length && currentProviderRateLimitMs() === 0) {
-    const repairedEntries = []
     for (const [batchIndex, indexBatch] of chunks(indexes, COMPOSER_BATCH_SIZE).entries()) {
       const expected = indexBatch.map((index) => plan.slides[index])
-      let repaired
       try {
-        repaired = await runValidatedAi({
+        const repaired = await runValidatedAi({
           schema: expectedBatchSchema(expected),
           prompt: buildSlideRepairPrompt({ topic, meta, plan, deck, indexes: indexBatch, issues }),
           temperature: 0.4,
           maxOutputTokens: 1_800,
           aiStage: "repair",
+          promptType: "slide_repair",
           structuredOutput: { name: "presentation_slide_batch", schema: composerFormat },
           options: runtime,
           deadline,
@@ -313,22 +321,28 @@ export async function generateSlides(
           batchIndex,
           expectedPlan: expected.map(({ index, type, layout }) => ({ index, type, layout })),
         })
+        const byIndex = new Map(repaired.slides.map(({ index, slide }) =>
+          [index, { ...slide, imagePrompt: normalizeImagePrompt(slide.imagePrompt) }] as const
+        ))
+        deck = { ...deck, slides: deck.slides.map((slide, index) => byIndex.get(index) ?? slide) }
       } catch (error) {
-        if (error instanceof AiError && error.code === "AI_PROVIDER_RATE_LIMITED") return deck
-        throw error
+        // A repair only improves the deck; the slides that are already there are kept.
+        if (!(error instanceof AiError) || error.code === "AI_PROVIDER_CONFIGURATION_ERROR") throw error
+        break
       }
-      repairedEntries.push(...repaired.slides)
     }
-    const byIndex = new Map(repairedEntries.map(({ index, slide }) =>
-      [index, { ...slide, imagePrompt: normalizeImagePrompt(slide.imagePrompt) }] as const
-    ))
-    deck = { ...deck, slides: deck.slides.map((slide, index) => byIndex.get(index) ?? slide) }
-    // Filler alone is not worth losing the deck over; it is stripped below.
-    if (validateQuality(deck, config, options?.requestId, slideCount).some((issue) => issue.code !== "GENERIC_FILLER")) {
-      throw new AiError("AI_RESPONSE_INVALID")
-    }
+    validateQuality(deck, config, options?.requestId, slideCount)
   }
-  deck = { ...deck, slides: deck.slides.map(removeGenericFiller) }
+  // What is still weak is settled slide by slide from the plan; quality never costs the whole deck.
+  const settled: GeneratedDeck["slides"] = []
+  deck.slides.forEach((slide, index) => {
+    const planned = plan.slides[index]
+    settled.push(settleSlide(slide, settled, {
+      bullets: [...(planned?.points ?? []), planned?.keyMessage ?? "", planned?.purpose ?? ""].filter(Boolean),
+      title: planned ? clipAtWord(planned.keyMessage, LIMITS.slideTitleCharacters) : undefined,
+    }))
+  })
+  deck = { ...deck, slides: settled }
   if (options?.generationKey) pendingPlans.delete(options.generationKey)
   return deck
 }
@@ -339,6 +353,9 @@ export async function composeAdditionalSlides(args: {
   existingTitles: string[]
   request: string
   meta?: DeckMeta
+  previous?: { title: string; bullets: string[] }
+  next?: { title: string; bullets: string[] }
+  subject?: string
   options?: AiRuntimeOptions
 }) {
   const taken = new Set(args.existingTitles.map((title) => title.toLocaleLowerCase("tr-TR")))
@@ -352,6 +369,7 @@ export async function composeAdditionalSlides(args: {
     temperature: 0.55,
     maxOutputTokens: Math.min(4_000, 600 + args.count * 350),
     aiStage: "composer",
+    promptType: "added_slides",
     structuredOutput: { name: "presentation_added_slides", schema: addedSlidesFormat },
     options: args.options,
   })
@@ -369,6 +387,7 @@ export async function regenerateSlideText(
     temperature: 0.8,
     maxOutputTokens: 1_200,
     aiStage: "composer",
+    promptType: "regenerate_text",
     options,
   })
 }
@@ -385,6 +404,7 @@ export async function regenerateSlideImagePrompt(
     temperature: 0.8,
     maxOutputTokens: 1_200,
     aiStage: "composer",
+    promptType: "regenerate_image",
     options,
   })
 }
@@ -400,6 +420,8 @@ export async function generateValidatedChatCommand<Schema extends z.ZodType>(arg
     temperature: 0.2,
     maxOutputTokens: 1_200,
     aiStage: "composer",
+    promptType: "chat_command",
+    modelRole: "chat",
     options: args.options,
     systemMessage: [
       JSON_SYSTEM_MESSAGE,

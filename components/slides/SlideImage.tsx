@@ -5,6 +5,7 @@ import { createPortal } from "react-dom"
 import type { PresentationElement, SlideTheme } from "@/types/slide"
 import { requestGeneratedImage } from "@/lib/image/client"
 import { normalizeImagePrompt } from "@/lib/image/normalization"
+import { wantsGeneration } from "@/lib/presentation/imagePolicy"
 
 type ImageStatus = "idle" | "queued" | "loading" | "ready" | "failed" | "fallback"
 
@@ -92,7 +93,7 @@ export function SlideImage({
   const displayedUrl = sourceUrl ?? generatedUrl
 
   useEffect(() => {
-    if (!enableAI || prompt.length < 3 || sourceUrl || fallbackMode) return
+    if (!enableAI || !wantsGeneration(prompt, sourceUrl, fallbackMode)) return
     let alive = true
     const controller = new AbortController()
     controllerRef.current = controller
@@ -210,10 +211,18 @@ export function SlideImage({
         </div>
       )
     }
+    // Without a picture the box is a quiet card, not a block of accent colour.
+    const quiet = cover ? frame : {
+      ...frame,
+      background: theme.tokens.surfaceElevated,
+      color: theme.tokens.mutedText,
+      border: `1px solid ${theme.tokens.border}`,
+      borderRadius: theme.tokens.radius,
+    }
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-3 text-center" style={frame} data-image-state={state}>
-        {/* Only a chosen placeholder draws a mark; an empty or cover picture stays a quiet backdrop. */}
-        {state === "fallback" && !cover ? <Illustration theme={theme} /> : null}
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-3 text-center" style={quiet} data-image-state={state}>
+        {/* A mark for a failed or chosen placeholder; a cover stays a plain backdrop. */}
+        {state !== "idle" && !cover ? <Illustration theme={theme} /> : null}
         {controls && actionsHost ? createPortal(
           <div className="pointer-events-auto flex flex-col items-center gap-2 rounded-xl p-2 shadow-lg" style={frame}>{controls}</div>,
           actionsHost,

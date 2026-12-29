@@ -6,6 +6,11 @@ export type AiLogEvent = {
   schemaVersion?: string
   model: string
   appRequestId?: string
+  /** What the call was for, e.g. "deck_plan" or "grounded_answer". */
+  promptType?: string
+  retrievedChunkCount?: number
+  sourceCount?: number
+  validationResult?: "valid" | "invalid" | "issues"
   providerRequestId?: string
   upstreamStatus?: number
   providerCode?: string

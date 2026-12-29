@@ -124,6 +124,52 @@ export function restoreSlideImageArea(slide: Slide): Slide {
   }
 }
 
+/**
+ * Puts an uploaded picture on the slide: into its picture area when the layout
+ * has one, otherwise in a new box beside the text. Crop, resize, focal point and
+ * removal then work on it like on any other picture.
+ */
+export function setSlideImage(slide: Slide, url: string, altText: string, id: string): Slide | null {
+  const restored = restoreSlideImageArea(slide)
+  const elements = restored.elements ?? []
+  const alt = altText.slice(0, LIMITS.altTextCharacters)
+  const target = elements.find((element) => element.type === "image" && !element.hidden)
+  if (target) {
+    return {
+      ...restored,
+      imageUrl: url,
+      elements: elements.map((element) => element.id === target.id
+        ? { ...element, imageUrl: url, imageFallback: false, altText: alt, crop: undefined }
+        : element),
+    }
+  }
+  if (elements.length >= LIMITS.elementCount) return null
+  return {
+    ...restored,
+    imageUrl: url,
+    elements: [
+      // A list that spans the slide gives up the right side to the picture.
+      ...elements.map((element) => element.type === "list" && element.x + element.width > 0.54 && element.x < 0.4
+        ? { ...element, width: 0.54 - element.x }
+        : element),
+      {
+        id,
+        type: "image" as const,
+        imageUrl: url,
+        altText: alt,
+        x: 0.56,
+        y: 0.24,
+        width: 0.38,
+        height: 0.56,
+        rotation: 0,
+        zIndex: Math.min(100, Math.max(0, ...elements.map((element) => element.zIndex)) + 1),
+        opacity: 1,
+        hidden: false,
+      },
+    ],
+  }
+}
+
 /** Adds an empty-purpose text box above everything else without touching existing elements. */
 export function addTextBox(slide: Slide, id: string, text = "Yeni metin"): Slide | null {
   const elements = slide.elements ?? []

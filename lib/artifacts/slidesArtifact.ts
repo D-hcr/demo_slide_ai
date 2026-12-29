@@ -3,6 +3,7 @@ import {
   deckMetaSchema,
   presentationElementSchema,
   slideLayoutSchema,
+  slideSourceSchema,
   slideTypeSchema,
   themeNameSchema,
 } from "@/server/validation/schemas"
@@ -106,6 +107,12 @@ export function normalizeSlidesArray(input: unknown): { slides: Slide[]; changed
           return parsed.success ? [parsed.data] : []
         })
       : undefined
+    const sources = Array.isArray(record.sources)
+      ? record.sources.flatMap((source) => {
+          const parsed = slideSourceSchema.safeParse(source)
+          return parsed.success ? [parsed.data] : []
+        }).slice(0, 8)
+      : []
     const style = asRecord(record.style)
     const safeStyle = style ? {
       ...(typeof style.background === "string" ? { background: style.background } : {}),
@@ -127,6 +134,8 @@ export function normalizeSlidesArray(input: unknown): { slides: Slide[]; changed
       ...(asRecord(record.background) ? { background: record.background as Slide["background"] } : {}),
       ...(safeStyle ? { style: safeStyle } : {}),
       ...(typeof record.notes === "string" ? { notes: record.notes } : {}),
+      ...(record.contentSource === "ai" || record.contentSource === "plan-fallback" ? { contentSource: record.contentSource } : {}),
+      ...(sources.length ? { sources } : {}),
     })]
   })
 

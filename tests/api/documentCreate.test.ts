@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { readFile } from "node:fs/promises"
-import { createDocumentClient } from "../../lib/api"
 
 const authMock = vi.fn()
 const insertValuesMock = vi.fn()
@@ -10,6 +9,7 @@ vi.mock("drizzle-orm", () => ({
   and: vi.fn(() => "owner-and-id"),
   desc: vi.fn(() => "updated-desc"),
   eq: vi.fn(() => "equals"),
+  lt: vi.fn(() => "older"),
 }))
 vi.mock("@/db", () => ({
   schema: {
@@ -23,6 +23,7 @@ vi.mock("@/db", () => ({
     },
   },
   db: {
+    delete: vi.fn(() => ({ where: vi.fn(async () => undefined) })),
     insert: vi.fn(() => ({ values: insertValuesMock })),
     select: vi.fn(() => ({
       from: vi.fn(() => ({
@@ -52,10 +53,18 @@ describe("POST /api/documents", () => {
     insertValuesMock.mockResolvedValue(undefined)
   })
 
-  it("accepts the JSON create contract without returning 415", async () => {
-    const response = await POST(request("{}"))
+  it("creates only a hidden draft for a request the user wrote", async () => {
+    const response = await POST(request(JSON.stringify({ prompt: "  Güneş enerjisi sunumu  " })))
     expect(response.status).toBe(200)
-    expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({ userId: "owner-1" }))
+    await expect(response.json()).resolves.toEqual({ id: expect.any(String) })
+    expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
+      userId: "owner-1", artifactType: "draft", title: "Güneş enerjisi sunumu",
+    }))
+  })
+
+  it.each([["{}"], ['{"prompt":"   "}'], ['{"title":"New Presentation"}']])("creates nothing for %s", async (body) => {
+    expect((await POST(request(body))).status).toBe(400)
+    expect(insertValuesMock).not.toHaveBeenCalled()
   })
 
   it("returns 415 for an unsupported media type", async () => {
@@ -87,43 +96,10 @@ describe("POST /api/documents", () => {
   })
 })
 
-describe("document create client", () => {
-  it("sends application/json with a serialized payload", async () => {
-    const fetcher = vi.fn(async () => Response.json({
-      id: "doc-1",
-      title: "New Presentation",
-      themeName: "Default",
-      updatedAt: new Date(0).toISOString(),
-      version: 1,
-    }))
-    const client = createDocumentClient(fetcher)
-    await client.create({ title: "Deck" })
-    expect(fetcher).toHaveBeenCalledWith("/api/documents", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "Deck" }),
-    })
-  })
-
-  it("coalesces double submit into one POST", async () => {
-    let complete: ((response: Response) => void) | undefined
-    const fetcher = vi.fn(() => new Promise<Response>((resolve) => { complete = resolve }))
-    const client = createDocumentClient(fetcher)
-    const first = client.create()
-    const second = client.create()
-    expect(fetcher).toHaveBeenCalledTimes(1)
-    complete?.(Response.json({ id: "doc-1" }))
-    await expect(Promise.all([first, second])).resolves.toEqual([{ id: "doc-1" }, { id: "doc-1" }])
-  })
-
-  it("allows retry after a failed request", async () => {
-    const fetcher = vi.fn()
-      .mockResolvedValueOnce(Response.json({ error: { message: "Temporary failure" } }, { status: 503 }))
-      .mockResolvedValueOnce(Response.json({ id: "doc-2" }))
-    const client = createDocumentClient(fetcher)
-    await expect(client.create()).rejects.toThrow("Temporary failure")
-    await expect(client.create()).resolves.toMatchObject({ id: "doc-2" })
-    expect(fetcher).toHaveBeenCalledTimes(2)
+describe("creation controls", () => {
+  it("has no call that makes an empty presentation", async () => {
+    const route = await readFile("app/api/documents/route.ts", "utf8")
+    expect(route).not.toContain("New Presentation")
   })
 
   it("keeps create controls disabled and accessible while pending", async () => {

@@ -1,5 +1,7 @@
 "use client"
 
+import { setSlideImage } from "@/lib/presentation/slideEdits"
+import PictureUpload from "./PictureUpload"
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { SlideDeck, Slide, DeckMeta, SlideTheme } from "@/types/slide"
 
@@ -19,11 +21,15 @@ import { LAYOUT_OPTIONS } from "@/lib/presentation/layouts"
 import { selectedTextElements } from "@/lib/presentation/formatting"
 import { usePdfWorkerStatus } from "@/components/export/usePdfWorkerStatus"
 import { writeLastExport } from "@/lib/ui/preferences"
+import { downloadPresentation } from "@/lib/api/export"
 
 import { useCustomThemes } from "@/components/theme/useCustomThemes"
 import { applyThemeChoice, deckThemeChoice, themeChoices } from "@/lib/theme/themeChoices"
 import { readApiError } from "@/lib/api/clientError"
 import { buildDocumentUpdatePayload, canonicalizeSlide } from "@/lib/presentation/canonical"
+import { insertSlides, type InsertPosition } from "@/lib/presentation/insertSlides"
+import { withoutPendingImages } from "@/lib/presentation/imagePolicy"
+import { LIMITS } from "@/server/validation/limits"
 
 function normalizeMeta(meta: unknown): DeckMeta {
   const record = typeof meta === "object" && meta !== null
@@ -35,48 +41,6 @@ function normalizeMeta(meta: unknown): DeckMeta {
   const audience = typeof record.audience === "string" ? record.audience : ""
   const tone = typeof record.tone === "string" ? record.tone : ""
   return { ...kept, topic, audience, tone }
-}
-
-function safeFilename(name: string) {
-  const base = (name || "sunum").trim()
-  const cleaned = base.replace(/[\/\\:*?"<>|]+/g, "-")
-  return cleaned.slice(0, 120) || "sunum"
-}
-
-async function downloadFile(args: {
-  url: string
-  filename: string
-  expectedMime: string
-}) {
-  const res = await fetch(args.url, { method: "GET", cache: "no-store" })
-
-  // API bazen JSON error döndürüyor olabilir
-  if (!res.ok) {
-    throw new Error(await readApiError(res, "Export failed"))
-  }
-
-  const contentType = (res.headers.get("content-type") ?? "").toLowerCase()
-  if (!contentType.startsWith(args.expectedMime.toLowerCase())) {
-    throw new Error("Sunucu dosya yerine geçersiz bir yanıt döndürdü.")
-  }
-  const bytes = new Uint8Array(await res.arrayBuffer())
-  if (args.expectedMime === "application/pdf") {
-    const signature = new TextDecoder().decode(bytes.slice(0, 5))
-    if (signature !== "%PDF-") throw new Error("PDF dosyası doğrulanamadı.")
-  } else if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
-    throw new Error("PPTX dosyası doğrulanamadı.")
-  }
-  const finalBlob = new Blob([bytes], { type: args.expectedMime })
-
-  const href = URL.createObjectURL(finalBlob)
-  const a = document.createElement("a")
-  a.href = href
-  a.download = args.filename
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  // Revoking immediately can cancel the download before the browser reads the blob.
-  setTimeout(() => URL.revokeObjectURL(href), 60_000)
 }
 
 /** The IDs the server gave to new items, by the client's temporary ones. */
@@ -117,6 +81,10 @@ export default function SlideWorkspace({
   onActiveChange,
   registerFlush,
   locked = false,
+  registerImageInsert,
+  onPictureUploaded,
+  inspectorRequest,
+  onInspectorToggled,
 }: {
   deck: SlideDeck | null
   deckId: string
@@ -129,6 +97,13 @@ export default function SlideWorkspace({
   registerFlush?: (flush: (() => Promise<boolean>) | null) => void
   /** True while a chat command is changing this deck. */
   locked?: boolean
+  /** Lets the chat put an uploaded picture on the open slide. */
+  registerImageInsert?: (insert: ((url: string, altText: string) => void) | null) => void
+  /** A picture was uploaded from the inspector; the file list elsewhere is stale. */
+  onPictureUploaded?: () => void
+  /** Opens or closes the inspector for this visit, without changing the saved choice. */
+  inspectorRequest?: boolean
+  onInspectorToggled?: () => void
 }) {
   const [localDeck, setLocalDeck] = useState<SlideDeck | null>(null)
 
@@ -138,7 +113,8 @@ export default function SlideWorkspace({
   const [previewTheme, setPreviewTheme] = useState<SlideTheme | null>(null)
   const { themes: customThemes, setThemes: setCustomThemes } = useCustomThemes()
   const rail = useRailPreference()
-  const { open: inspectorOpen, setOpen: setInspectorOpen } = useInspectorPreference()
+  const { open: preferredInspector, setOpen: setInspectorOpen } = useInspectorPreference()
+  const inspectorOpen = inspectorRequest ?? preferredInspector
   const { status: pdfStatus, check: checkPdfWorker } = usePdfWorkerStatus()
   const [zoom, setZoom] = useState(1)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -296,6 +272,24 @@ export default function SlideWorkspace({
     return dirtyRef.current ? saveDeck() : true
   }, [saveDeck])
 
+  // Rebuilt after every render so it sees the open slide; the parent keeps one stable function.
+  const insertImageRef = useRef<(url: string, altText: string) => void>(() => undefined)
+  useEffect(() => {
+    insertImageRef.current = (url, altText) => {
+      if (locked || !localDeck) return
+      const slide = localDeck.slides.find((item) => item.id === activeId) ?? localDeck.slides[0]
+      const updated = slide ? setSlideImage(slide, url, altText, crypto.randomUUID()) : null
+      if (!updated) return
+      setLocalDeck((prev) => prev ? { ...prev, slides: prev.slides.map((item) => item.id === updated.id ? updated : item) } : prev)
+      editRevision.current += 1
+      setIsDirty(true)
+    }
+  })
+  useEffect(() => {
+    registerImageInsert?.((url, altText) => insertImageRef.current(url, altText))
+    return () => registerImageInsert?.(null)
+  }, [registerImageInsert])
+
   useEffect(() => {
     registerFlush?.(flush)
     return () => registerFlush?.(null)
@@ -403,18 +397,22 @@ export default function SlideWorkspace({
     setIsDirty(true)
   }
 
-  function addSlide() {
+  /** A blank text slide at a place; the same insertion the chat commands use. */
+  function addSlide(position: InsertPosition = { kind: "end" }) {
     const id = `client-new-${crypto.randomUUID()}`
-    const slide = canonicalizeSlide({
+    const slide = withoutPendingImages(canonicalizeSlide({
       id,
       type: "content",
       title: "Yeni Slayt",
       bullets: ["Yeni madde"],
       imagePrompt: "",
       layout: "text-image",
-    })
+    }))
 
-    setLocalDeck((prev) => (prev ? { ...prev, slides: [...prev.slides, slide] } : prev))
+    setLocalDeck((prev) => {
+      const inserted = prev ? insertSlides(prev.slides, position, [slide]) : null
+      return prev && inserted ? { ...prev, slides: inserted.slides } : prev
+    })
     setActiveId(id)
     setSelectedIds([])
     editRevision.current += 1
@@ -605,13 +603,7 @@ export default function SlideWorkspace({
       setExportError(null)
       // Never export a revision older than what is on screen.
       if (!await flush()) throw new Error("Sunum kaydedilemedi; dışa aktarma durduruldu.")
-      await downloadFile({
-        url: `/api/documents/${deckId}/export/${kind}?version=${versionRef.current}`,
-        filename: `${safeFilename(localDeck.title)}.${kind}`,
-        expectedMime: kind === "pdf"
-          ? "application/pdf"
-          : "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-      })
+      await downloadPresentation({ id: deckId, title: localDeck.title, kind, version: versionRef.current })
       writeLastExport(window.localStorage, {
         deckId,
         title: localDeck.title,
@@ -659,7 +651,7 @@ export default function SlideWorkspace({
   return (
     <div className="flex h-full w-full min-w-0 flex-col bg-app text-ink">
       <SlideToolbar
-        onAdd={addSlide}
+        onAdd={() => addSlide()}
         onDuplicate={duplicateSlide}
         onDelete={deleteSlide}
         onMoveUp={() => moveSlide("up")}
@@ -682,7 +674,10 @@ export default function SlideWorkspace({
         deckId={deckId}
         pdfStatus={pdfStatus}
         onRecheckPdf={() => void checkPdfWorker()}
-        onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
+        onToggleInspector={() => {
+          setInspectorOpen(!inspectorOpen)
+          onInspectorToggled?.()
+        }}
         inspectorOpen={inspectorOpen}
         zoom={zoom}
         onZoomChange={setZoom}
@@ -773,7 +768,7 @@ export default function SlideWorkspace({
               <div className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Inspector</div>
               <div className="mt-1 text-sm font-semibold text-ink">Gelişmiş ayarlar</div>
             </div>
-            <button type="button" className="ui-btn" aria-label="Inspector panelini kapat" onClick={() => setInspectorOpen(false)}>✕</button>
+            <button type="button" className="ui-btn" aria-label="Inspector panelini kapat" onClick={() => { setInspectorOpen(false); onInspectorToggled?.() }}>✕</button>
           </div>
           {activeSlide ? (
             <ActiveSlideEditor
@@ -784,6 +779,19 @@ export default function SlideWorkspace({
               onRegenerateText={() => regenerate("text")}
               onRegenerateImagePrompt={() => regenerate("imagePrompt")}
             />
+          ) : null}
+          {activeSlide ? (
+            <div className="border-t border-line p-5">
+              <PictureUpload
+                deckId={deckId}
+                disabled={locked}
+                onUploaded={(url, altText) => {
+                  // The slide that is open when the upload ends receives the picture.
+                  insertImageRef.current(url, altText)
+                  onPictureUploaded?.()
+                }}
+              />
+            </div>
           ) : null}
           <div className="space-y-3 border-t border-line p-5">
             <div className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Sunum bilgileri</div>
@@ -807,6 +815,7 @@ export default function SlideWorkspace({
             activeId={activeId ?? localDeck.slides[0]?.id ?? ""}
             theme={canvasTheme}
             onSelect={setActiveId}
+            onInsert={!locked && localDeck.slides.length < LIMITS.slideCount ? addSlide : undefined}
             onReorder={(slides) => {
               setLocalDeck((prev) => (prev ? { ...prev, slides } : prev))
               editRevision.current += 1

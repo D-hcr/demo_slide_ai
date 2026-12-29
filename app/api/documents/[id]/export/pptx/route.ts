@@ -7,7 +7,7 @@ import { resolveDeckTheme } from "@/lib/theme/customTheme"
 import { extractSlidesStateFromDoc } from "@/lib/artifacts/slidesArtifact"
 import type { ExportSlide } from "@/lib/export/slidesExtract"
 import { buildPptxBuffer } from "@/lib/export/pptxTemplate"
-import { toDataUri } from "@/lib/export/imageData"
+import { exportImageResolver } from "@/server/knowledge/assets"
 import { apiErrorResponse, createRequestId } from "@/server/api/errors"
 import { documentIdSchema } from "@/server/validation/schemas"
 
@@ -73,6 +73,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   }
 
   // imageData embed
+  const toDataUri = exportImageResolver(session.user.id)
   const prepared = await Promise.all(
     slides.map(async (s) => {
       const imageUrl = typeof s.imageUrl === "string" ? s.imageUrl : ""

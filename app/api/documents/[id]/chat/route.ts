@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { db, schema } from "@/db"
 import { and, asc, desc, eq } from "drizzle-orm"
-import { runDeckChatCommand } from "@/lib/deckChat"
+import { runWorkspaceCommand } from "@/server/knowledge/chat"
 import {
   buildSlidesArtifactEnvelope,
   extractSlidesStateFromDoc,
@@ -44,9 +44,10 @@ async function runChatJob(args: {
   inputText: string
   commandId?: string
   activeSlideId?: string
+  sourceMode?: "sources" | "general"
   document: OwnedDocument
 }) {
-  const { requestId, documentId, userId, inputText, commandId, activeSlideId, document } = args
+  const { requestId, documentId, userId, inputText, commandId, activeSlideId, sourceMode, document } = args
   const extracted = extractSlidesStateFromDoc(document)
   const recentDescending = await db
     .select({ role: schema.chatMessages.role, content: schema.chatMessages.content })
@@ -54,7 +55,9 @@ async function runChatJob(args: {
     .where(eq(schema.chatMessages.documentId, documentId))
     .orderBy(desc(schema.chatMessages.createdAt))
     .limit(LIMITS.chatHistoryCount)
-  const result = await runDeckChatCommand({
+  const result = await runWorkspaceCommand({
+    scope: { userId, documentId },
+    sourceMode,
     userText: inputText,
     deck: extracted.state.deck,
     messages: recentDescending.reverse(),
@@ -269,6 +272,7 @@ export async function POST(request: Request, context: Context) {
       inputText: input.text,
       commandId: input.commandId,
       activeSlideId: input.activeSlideId,
+      sourceMode: input.sourceMode,
       document,
     })
     activeChatJobs.set(jobKey, job)

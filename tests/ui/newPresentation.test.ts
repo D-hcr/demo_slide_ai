@@ -21,7 +21,7 @@ vi.mock("@/db", () => ({ schema: { documents: {} }, db: { insert: () => ({ value
 vi.mock("@/lib/groq", () => ({ generateSlides: generateMock }))
 
 const { POST } = await import("../../app/api/generate/route")
-const { default: Composer } = await import("../../components/new/NewPresentationComposer")
+const { default: QuickCreate } = await import("../../components/home/QuickCreate")
 const { PresentationsProvider } = await import("../../components/layout/presentations-context")
 
 const generated = {
@@ -61,16 +61,18 @@ describe("new presentation form", () => {
       .toEqual({ topic: "Uzay", language: "tr", slideCount: 6, themeName: "Dark" })
   })
 
-  it("renders with create disabled and creates nothing on open", () => {
+  it("shows one prompt box with attachments, send disabled, and creates nothing on open", () => {
     const html = renderToStaticMarkup(createElement(
       PresentationsProvider,
       { value: { presentations: [], refreshPresentations: async () => {}, activeDeckRef: { current: null } } },
-      createElement(Composer),
+      createElement(QuickCreate),
     ))
-    for (const label of ["Konu", "Hedef kitle", "Ton", "Dil", "Slayt sayısı", "Tema", "Görsel stili", "Ek talimatlar"]) {
-      expect(html).toContain(label)
+    for (const text of ["Sunum isteği", "Dosya ekle", "sürükleyip bırakın", "Genel bilgi modu", "Hızlı oluştur", "Gelişmiş düzenle", "Seçenekler"]) {
+      expect(html).toContain(text)
     }
     expect(html).toMatch(/<button type="submit"[^>]*disabled=""[^>]*>Oluştur<\/button>/)
+    // The slide tools belong to the editor only.
+    expect(html).not.toMatch(/Inspector|Slayt düzeni|Geri al/)
     expect(insertMock).not.toHaveBeenCalled()
   })
 })
@@ -84,7 +86,8 @@ describe("generation route", () => {
       { type: "stage", stage: "images" },
       { type: "done", id: expect.any(String) },
     ])
-    expect(insertMock).toHaveBeenCalledTimes(1)
+    // The presentation, then the request and its answer.
+    expect(insertMock).toHaveBeenCalledTimes(2)
     const row = insertMock.mock.calls[0][0]
     expect(row).toMatchObject({ userId: "owner-1", themeName: "Dark", title: "Güneş Sistemi" })
     expect(row.content.artifact.state.deck.meta).toEqual({

@@ -1,6 +1,8 @@
 "use client"
 
+import { Fragment } from "react"
 import type { Slide, SlideTheme } from "@/types/slide"
+import type { InsertPosition } from "@/lib/presentation/insertSlides"
 import SlideCanvas from "./SlideCanvas"
 
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
@@ -12,7 +14,27 @@ interface Props {
   activeId: string
   onSelect: (id: string) => void
   onReorder?: (slides: Slide[]) => void
+  /** Adds a slide at a gap; left out while the deck cannot take one. */
+  onInsert?: (position: InsertPosition) => void
   theme: SlideTheme
+}
+
+/** The gap under a thumbnail. Positions are the numbers the thumbnails show. */
+function InsertHere({ after, last, onInsert }: { after: number; last: boolean; onInsert: (position: InsertPosition) => void }) {
+  const label = last ? "Sona slayt ekle" : `${after}. ve ${after + 1}. slaytların arasına slayt ekle`
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={() => onInsert({ kind: "after", slideNumber: after })}
+      className="group flex w-full items-center gap-2 py-1 text-[11px] font-medium text-muted opacity-60 transition hover:text-accent-ink hover:opacity-100 focus-visible:opacity-100"
+    >
+      <span aria-hidden="true" className="h-px flex-1 bg-line group-hover:bg-accent" />
+      <span>+ Buraya ekle</span>
+      <span aria-hidden="true" className="h-px flex-1 bg-line group-hover:bg-accent" />
+    </button>
+  )
 }
 
 function SortableSlideItem({
@@ -38,7 +60,7 @@ function SortableSlideItem({
     opacity: isDragging ? 0.85 : 1,
   }
 
-  const hasImage = !!slide.imagePrompt
+  const hasImage = !!(slide.imagePrompt || slide.imageUrl)
 
   return (
     <div
@@ -79,7 +101,7 @@ function SortableSlideItem({
   )
 }
 
-export function SlideList({ slides, activeId, onSelect, onReorder, theme }: Props) {
+export function SlideList({ slides, activeId, onSelect, onReorder, onInsert, theme }: Props) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
 
   function handleDragEnd(event: DragEndEvent) {
@@ -100,16 +122,18 @@ export function SlideList({ slides, activeId, onSelect, onReorder, theme }: Prop
 
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={slides.map((s) => s.id)} strategy={verticalListSortingStrategy}>
-          <div className="p-3 space-y-3">
+          <div className={onInsert ? "space-y-1 p-3" : "space-y-3 p-3"}>
             {slides.map((slide, index) => (
-              <SortableSlideItem
-                key={slide.id}
-                slide={slide}
-                index={index}
-                active={slide.id === activeId}
-                onSelect={onSelect}
-                theme={theme}
-              />
+              <Fragment key={slide.id}>
+                <SortableSlideItem
+                  slide={slide}
+                  index={index}
+                  active={slide.id === activeId}
+                  onSelect={onSelect}
+                  theme={theme}
+                />
+                {onInsert ? <InsertHere after={index + 1} last={index === slides.length - 1} onInsert={onInsert} /> : null}
+              </Fragment>
             ))}
           </div>
         </SortableContext>

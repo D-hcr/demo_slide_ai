@@ -9,6 +9,45 @@ const types = [
   "comparison", "timeline", "cards", "summary",
 ] as const
 
+const BULLETS = [
+  ["Gezegenlerle tanışmaya hazır mısın?"],
+  [
+    "Önce merkezdeki yıldızı yakından inceleyeceğiz.",
+    "Ardından iç bölgedeki taşlı dünyaları sırayla gezeceğiz.",
+    "Son durakta gaz ve buz devlerini karşılaştıracağız.",
+  ],
+  [
+    "Güneş, sistemdeki toplam kütlenin neredeyse tamamını taşır.",
+    "Çekim kuvveti gezegenleri yörüngelerinde tutar.",
+    "Yüzeyinden yayılan ışık Dünya'ya yaklaşık sekiz dakikada ulaşır.",
+  ],
+  [
+    "Kayalık gezegenler Merkür, Venüs, Dünya ve Mars'tır.",
+    "Hepsinin üzerinde durulabilecek katı bir yüzey bulunur.",
+    "Mars'taki eski nehir yatakları geçmişte su aktığını gösterir.",
+  ],
+  [
+    "Jüpiter diğer bütün gezegenlerin toplamından daha ağırdır.",
+    "Satürn'ün halkaları buz ve kaya parçalarından oluşur.",
+    "Uranüs ile Neptün buz devi olarak adlandırılan soğuk dünyalardır.",
+  ],
+  [
+    "Galileo teleskopla Jüpiter'in dört büyük uydusunu gözlemledi.",
+    "Voyager araçları dış keşiflerin kapısını araladı.",
+    "Günümüzde gezginler Mars toprağından örnek topluyor.",
+  ],
+  [
+    "Her kart bir gezegenin çapını ve gün süresini gösterir.",
+    "Venüs en sıcak, Neptün ise en rüzgârlı gezegendir.",
+    "Kartları yan yana dizerek büyüklük sırasını bulabilirsin.",
+  ],
+  [
+    "Kozmik resimde her gezegen aynı ailenin farklı bir üyesidir.",
+    "Uzaklık arttıkça sıcaklık düşer ve yıllar uzar.",
+    "Bu akşam gökyüzünde Venüs'ü arayıp gözlem notu yaz.",
+  ],
+]
+
 export const validPlan: PresentationPlan = {
   objective: "Öğrencilerin Güneş Sistemi'nin yapısını ve gezegenlerin temel özelliklerini anlaması",
   audienceLevel: "Ortaokul öğrencileri; temel fen bilgisi düzeyi",
@@ -38,15 +77,7 @@ export const validGeneratedDeck: GeneratedDeck = {
       "Dev Gezegenler", "Keşiflerin Zaman Çizgisi", "Gezegen Kartları", "Kozmik Büyük Resim",
     ][index],
     subtitle: index === 0 ? "Güneş'ten en uzak dünyalara" : undefined,
-    bullets: index === 0
-      ? ["Gezegenlerle tanışmaya hazır mısın?"]
-      : index === 7
-        ? ["Her gezegen aynı ailenin farklı bir üyesidir.", "Yeni sorular yeni keşiflerin başlangıcıdır."]
-        : [
-            `${index + 1}. durakta gözlemleyeceğimiz temel özellikleri günlük yaşamdan örneklerle ilişkilendiririz.`,
-            `Bu bölümde boyut, yapı ve hareket arasındaki farkı anlaşılır bir karşılaştırmayla keşfederiz.`,
-            `Özgün bir merak sorusu, öğrencilerin sonraki slayta düşünerek ilerlemesini sağlar.`,
-          ],
+    bullets: BULLETS[index],
     layout,
     visualBrief: `Slayt ${index + 1}: öğrenciler için özgün, bilimsel ve canlı bir Güneş Sistemi kompozisyonu`,
     imagePrompt: `Solar System educational scene ${index + 1}, unique composition with planet ${index + 1}, cinematic wide perspective, soft studio lighting, vivid blue and orange palette, designed for middle school students, 16:9 aspect ratio, negative space on the left for slide text, no text, no labels, no watermark, no logos`,
