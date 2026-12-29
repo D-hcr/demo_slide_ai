@@ -1,6 +1,7 @@
 "use client"
 
 import { useLayoutEffect, useRef, useState } from "react"
+import { UPLOAD_ACCEPT } from "@/lib/knowledge/shared"
 import { CHAT_INPUT_MAX_HEIGHT, CHAT_INPUT_MIN_HEIGHT, chatInputHeight } from "@/lib/ui/chatInput"
 
 export default function ChatInput({
@@ -9,18 +10,24 @@ export default function ChatInput({
   onCancel,
   progressLabel,
   rateLimitRemaining,
+  onFiles,
+  placeholder = "Ne değiştireyim? Örn: 5. slaydın görselini yenile",
 }: {
   onSend: (text: string) => Promise<void>
   disabled?: boolean
   onCancel?: () => void
   progressLabel?: string
   rateLimitRemaining?: number
+  /** Shows the attach button. */
+  onFiles?: (files: File[]) => void
+  placeholder?: string
 }) {
   // The pending guard is intentionally part of both controls: disabled={disabled || pending}.
   const [text, setText] = useState("")
   const pendingRef = useRef(false)
   const [pending, setPending] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
   const waiting = (rateLimitRemaining ?? 0) > 0
 
   // Grows with the text up to a limit, then scrolls.
@@ -66,7 +73,7 @@ export default function ChatInput({
         ref={textareaRef}
         rows={3}
         aria-label="Sohbet komutu"
-        placeholder="Ne değiştireyim? Örn: 5. slaydın görselini yenile"
+        placeholder={placeholder}
         value={text}
         disabled={disabled || pending || waiting}
         onChange={(e) => setText(e.target.value)}
@@ -80,7 +87,26 @@ export default function ChatInput({
         style={{ minHeight: CHAT_INPUT_MIN_HEIGHT, maxHeight: CHAT_INPUT_MAX_HEIGHT }}
       />
       <div className="mt-2 flex items-center justify-between gap-2">
-        <span className="text-xs text-muted">Enter gönderir · Shift+Enter yeni satır</span>
+        {onFiles ? (
+          <>
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              accept={UPLOAD_ACCEPT}
+              className="hidden"
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? [])
+                event.target.value = ""
+                if (files.length) onFiles(files)
+              }}
+            />
+            <button type="button" className="ui-btn ui-lg shrink-0" aria-label="Dosya ekle" title="Dosya ekle (PDF, DOCX, PPTX, TXT, Markdown, görsel)" onClick={() => fileRef.current?.click()}>
+              📎
+            </button>
+          </>
+        ) : null}
+        <span className="min-w-0 flex-1 text-xs text-muted">Enter gönderir · Shift+Enter yeni satır</span>
         <button
           type="button"
           onClick={handleSend}

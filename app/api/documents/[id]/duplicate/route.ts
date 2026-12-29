@@ -8,6 +8,7 @@ import {
   type SlidesState,
 } from "@/lib/artifacts/slidesArtifact"
 import { apiErrorResponse, createRequestId, handleApiError } from "@/server/api/errors"
+import { planImageCopies } from "@/server/knowledge/assets"
 import { parseDocumentId, parseEmptyJsonRequest } from "@/server/validation/request"
 import { emptyRequestSchema, slideDeckSchema } from "@/server/validation/schemas"
 
@@ -39,12 +40,14 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const duplicateTitle = source.title.length + copySuffix.length <= 200
       ? `${source.title}${copySuffix}`
       : source.title
-    const deck = slideDeckSchema.parse({
+    const parsedDeck = slideDeckSchema.parse({
       ...extracted.state.deck,
       id: documentId,
       title: duplicateTitle,
       slides: extracted.state.deck.slides.map((slide) => ({ ...slide, id: crypto.randomUUID() })),
     })
+    const images = planImageCopies(session.user.id, parsedDeck, documentId)
+    const deck = images.deck
     const state: SlidesState = { deck, past: [], future: [] }
     const envelope = buildSlidesArtifactEnvelope({
       docId: documentId,
@@ -67,6 +70,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       createdAt: now,
       updatedAt: now,
     })
+    await images.copy()
     return NextResponse.json({
       id: documentId,
       title: deck.title,

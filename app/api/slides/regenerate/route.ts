@@ -42,7 +42,12 @@ export async function POST(request: Request) {
     const patch = input.mode === "text"
       ? await regenerateSlideText(target, extracted.state.deck.meta)
       : await regenerateSlideImagePrompt(target, extracted.state.deck.meta)
-    const updatedSlide = synchronizeSlideElements(target, slideSchema.parse({ ...target, ...patch }))
+    const updatedSlide = synchronizeSlideElements(target, slideSchema.parse({
+      ...target,
+      ...patch,
+      // New text was not taken from the uploaded files.
+      ...(input.mode === "text" ? { sources: undefined } : {}),
+    }))
     const slides = extracted.state.deck.slides.map((slide, slideIndex) =>
       slideIndex === index ? updatedSlide : slide
     )

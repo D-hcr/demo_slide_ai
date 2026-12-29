@@ -8,6 +8,8 @@ const transactionMock = vi.fn()
 
 vi.mock("@/lib/auth", () => ({ auth: authMock }))
 vi.mock("@/lib/deckChat", () => ({ runDeckChatCommand: runDeckChatCommandMock }))
+// No uploaded files: the chat route passes straight to the deck chat (see tests/knowledge).
+vi.mock("@/server/knowledge/repository", () => ({ listFiles: async () => [], isMissingTable: () => false }))
 vi.mock("drizzle-orm", () => ({
   and: vi.fn(() => "condition"),
   asc: vi.fn(() => "ascending"),

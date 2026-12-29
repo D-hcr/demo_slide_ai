@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import ChatMessage, { ChatRole } from "./ChatMessage";
 import ChatInput from "./ChatInput";
+import KnowledgePanel from "./KnowledgePanel";
+import { useKnowledge } from "./useKnowledge";
 import type { SlideDeckResponse } from "@/types/slide";
 import { readApiErrorInfo } from "@/lib/api/clientError";
 
@@ -37,6 +39,11 @@ export default function ChatWorkspace({
   getActiveSlideId,
   beforeSend,
   onBusyChange,
+  onInsertImage,
+  filesRevision = 0,
+  header,
+  inputPlaceholder,
+  offerDeck = true,
 }: {
   centered: boolean;
   deckId: string | null;
@@ -49,6 +56,15 @@ export default function ChatWorkspace({
 
   // ✅ deck yoksa otomatik oluşturup id döndürür
   ensureDeckId: () => Promise<string>;
+  /** Puts an uploaded picture on the open slide. */
+  onInsertImage?: (url: string, altText: string) => void;
+  /** Changes when a file was added outside the chat. */
+  filesRevision?: number;
+  /** Shown above the messages while the panel is open. */
+  header?: ReactNode;
+  inputPlaceholder?: string;
+  /** Offers to build a deck from the uploaded documents. */
+  offerDeck?: boolean;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
@@ -57,6 +73,13 @@ export default function ChatWorkspace({
   const [rateLimitUntil, setRateLimitUntil] = useState(0);
   const [rateLimitRemaining, setRateLimitRemaining] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
+  const knowledge = useKnowledge(deckId);
+  const [dragging, setDragging] = useState(false);
+  const addFiles = (files: File[]) => { void knowledge.upload(files, ensureDeckId); };
+  const refreshFiles = knowledge.refresh;
+  useEffect(() => {
+    if (filesRevision) refreshFiles();
+  }, [filesRevision, refreshFiles]);
 
   // ✅ callback ref (deps yüzünden effect loop olmasın)
   const onGeneratedRef = useRef(onGeneratedOrUpdated);
@@ -173,6 +196,7 @@ export default function ChatWorkspace({
           commandId: crypto.randomUUID(),
           // Unsaved client IDs never reach the server: beforeSend has persisted them.
           ...(activeSlideId && !activeSlideId.startsWith("client-new-") ? { activeSlideId } : {}),
+          ...(knowledge.hasDocuments ? { sourceMode: knowledge.mode } : {}),
         }),
         signal: controller.signal,
       });
@@ -234,8 +258,22 @@ export default function ChatWorkspace({
   return (
     <div
       aria-label="Sohbet"
-      className={`flex min-h-0 flex-col border-r border-line bg-surface text-ink ${
-        centered ? "flex-1 items-center" : collapsed ? "w-12 shrink-0" : "w-80 shrink-0"
+      onDragOver={(event) => {
+        if (collapsed || !event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(event) => {
+        if (collapsed || !event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setDragging(false);
+        addFiles(Array.from(event.dataTransfer.files));
+      }}
+      className={`relative flex min-h-0 flex-col bg-surface text-ink ${
+        centered ? "flex-1 items-center" : collapsed ? "w-12 shrink-0 border-r border-line" : "w-80 shrink-0 border-r border-line"
       }`}
     >
       {!centered ? (
@@ -249,7 +287,13 @@ export default function ChatWorkspace({
           {collapsed ? "›" : "‹"}
         </button>
       ) : null}
+      {dragging && !collapsed ? (
+        <div className="pointer-events-none absolute inset-2 z-50 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent-soft/90 text-sm font-semibold text-accent-ink">
+          Dosyayı buraya bırakın
+        </div>
+      ) : null}
       {!collapsed ? <>
+      {header ? <div className="flex justify-center border-b border-line px-2 py-2">{header}</div> : null}
       <div
         className={`min-h-0 flex-1 overflow-y-auto p-4 w-full ${
           centered ? "max-w-3xl mx-auto" : ""
@@ -270,7 +314,22 @@ export default function ChatWorkspace({
 
       {/* ✅ artık deckId yok diye disable ETMİYORUZ */}
       <div className={`w-full ${centered ? "mx-auto max-w-3xl" : ""}`}>
+        <KnowledgePanel
+          files={knowledge.files}
+          uploads={knowledge.uploads}
+          mode={knowledge.mode}
+          onModeChange={knowledge.setMode}
+          onRemove={(file) => { void knowledge.remove(file); }}
+          onDismiss={knowledge.dismiss}
+          onInsertImage={onInsertImage ? (file) => { if (file.url) onInsertImage(file.url, file.fileName); } : undefined}
+          onBuildDeck={offerDeck ? () => { void handleSend("Bu dokümana göre sunum oluştur"); } : undefined}
+          notice={knowledge.notice}
+          busy={loading}
+          wordSearchOnly={knowledge.search?.method === "full-text"}
+        />
         <ChatInput
+          onFiles={knowledge.available ? addFiles : undefined}
+          placeholder={inputPlaceholder}
           onSend={handleSend}
           disabled={loading}
           onCancel={loading ? cancelGeneration : undefined}

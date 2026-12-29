@@ -1,12 +1,6 @@
-import { createElement } from "react"
-import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
 import { buildGenerationRequest, EMPTY_PRESENTATION_FORM } from "../../lib/api/generation"
 import { mergeSplit, splitPrompt } from "../../lib/presentation/parsePrompt"
-import { QUICK_PROMPTS } from "../../lib/ui/quickPrompts"
-
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }))
-const { default: HomeDashboard } = await import("../../components/home/HomeDashboard")
 
 describe("pasted creation requests", () => {
   it("leaves a short topic alone", () => {
@@ -39,14 +33,5 @@ describe("pasted creation requests", () => {
   it("sends a user theme by its ID, not as a built-in name", () => {
     expect(buildGenerationRequest({ ...EMPTY_PRESENTATION_FORM, topic: "Uzay", themeName: "custom:abc" }))
       .toEqual({ topic: "Uzay", language: "tr", customThemeId: "abc" })
-  })
-})
-
-describe("home screen", () => {
-  it("only links to the new presentation form, so nothing is created without a prompt", () => {
-    const html = renderToStaticMarkup(createElement(HomeDashboard, { recent: [] }))
-    expect(html).toContain('href="/new"')
-    expect(html).toContain(`href="/new?topic=${encodeURIComponent(QUICK_PROMPTS[0])}"`)
-    expect(html).not.toMatch(/<form|<button/)
   })
 })

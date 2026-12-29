@@ -1,9 +1,13 @@
 import { AiError } from "@/server/ai/errors"
 import { LIMITS } from "@/server/validation/limits"
 
+export type AiModelRole = "planner" | "composer" | "chat"
+
 export type AiConfig = {
   apiKey: string
   model: string
+  /** Per-task overrides; a missing role uses `model`. */
+  models?: Partial<Record<AiModelRole, string>>
   requestTimeoutMs: number
   totalTimeoutMs: number
   maxRetries: number
@@ -32,10 +36,18 @@ export function resolveAiConfig(env: NodeJS.ProcessEnv = process.env): AiConfig 
   const configuredModel = env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL
   const model = LEGACY_MODEL_ALIASES[configuredModel] ?? configuredModel
   if (model.length > LIMITS.modelNameCharacters) throw new AiError("AI_PROVIDER_CONFIGURATION_ERROR")
+  const models: Partial<Record<AiModelRole, string>> = {}
+  for (const role of ["planner", "composer", "chat"] as const) {
+    const value = env[`GROQ_${role.toUpperCase()}_MODEL`]?.trim()
+    if (!value) continue
+    if (value.length > LIMITS.modelNameCharacters) throw new AiError("AI_PROVIDER_CONFIGURATION_ERROR")
+    models[role] = LEGACY_MODEL_ALIASES[value] ?? value
+  }
 
   return {
     apiKey,
     model,
+    models,
     requestTimeoutMs: boundedInteger(
       env.AI_REQUEST_TIMEOUT_MS,
       LIMITS.aiRequestTimeoutMs,

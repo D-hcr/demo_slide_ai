@@ -22,7 +22,7 @@ export const plannerFormat = object({
     items: object({
       index: integer, purpose: string, keyMessage: string,
       density: { type: "string", enum: ["light", "balanced", "detailed"] },
-      type: slideType, layout, visualIdea: string,
+      type: slideType, layout, visualIdea: string, points: strings,
     }),
   },
 })

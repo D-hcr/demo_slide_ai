@@ -7,6 +7,7 @@ import { customThemeSchema, deckMetaSchema, slideSchema, themeNameSchema } from 
 
 import ChatWorkspace from "@/components/chat/ChatWorkspace"
 import SlideWorkspace from "@/components/slides/SlideWorkspace"
+import ModeSwitch from "@/components/layout/ModeSwitch"
 import { usePresentations } from "@/components/layout/presentations-context"
 import { readApiError } from "@/lib/api/clientError"
 
@@ -58,9 +59,11 @@ function normalizeDeck(raw: SlideDeckResponse): SlideDeck | null {
   }
 }
 
-/** The editor for one existing presentation. New ones are made in /new, never here. */
-export default function EditorClient({ docId }: { docId: string }) {
+/** The editor for one existing presentation. New ones are made on the main screen, never here. */
+export default function EditorClient({ docId, initialInspector }: { docId: string; initialInspector?: boolean }) {
   const { refreshPresentations, activeDeckRef } = usePresentations()
+  // What the address asked for, until the user toggles the column themselves.
+  const [inspectorRequest, setInspectorRequest] = useState(initialInspector)
 
   const [deck, setDeck] = useState<SlideDeck | null>(null)
   const [deckVersion, setDeckVersion] = useState<number>(1)
@@ -74,6 +77,12 @@ export default function EditorClient({ docId }: { docId: string }) {
   const registerFlush = useCallback((flush: (() => Promise<boolean>) | null) => {
     flushRef.current = flush
   }, [])
+
+  const insertImageRef = useRef<((url: string, altText: string) => void) | null>(null)
+  const registerImageInsert = useCallback((insert: ((url: string, altText: string) => void) | null) => {
+    insertImageRef.current = insert
+  }, [])
+  const [filesRevision, setFilesRevision] = useState(0)
 
   const hasSlides = useMemo(() => Boolean(deck?.slides.length), [deck])
 
@@ -152,6 +161,9 @@ export default function EditorClient({ docId }: { docId: string }) {
         getActiveSlideId={() => activeSlideId}
         beforeSend={async () => flushRef.current ? flushRef.current() : true}
         onBusyChange={setChatBusy}
+        onInsertImage={hasSlides ? (url, altText) => insertImageRef.current?.(url, altText) : undefined}
+        filesRevision={filesRevision}
+        header={<ModeSwitch mode="advanced" deckId={docId} beforeLeave={async () => flushRef.current ? flushRef.current() : true} />}
         onGeneratedOrUpdated={async (raw: SlideDeckResponse | null, focusSlideId?: string) => {
           if (!raw) return
           if (focusSlideId) setActiveSlideId(focusSlideId)
@@ -170,7 +182,11 @@ export default function EditorClient({ docId }: { docId: string }) {
             initialActiveId={activeSlideId}
             onActiveChange={setActiveSlideId}
             registerFlush={registerFlush}
+            registerImageInsert={registerImageInsert}
+            onPictureUploaded={() => setFilesRevision((value) => value + 1)}
             locked={chatBusy}
+            inspectorRequest={inspectorRequest}
+            onInspectorToggled={() => setInspectorRequest(undefined)}
           />
         </div>
       ) : null}

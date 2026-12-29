@@ -205,8 +205,9 @@ describe("presentation AI contracts", () => {
     const repaired = { slides: [recovers ? validBatches[0].slides[1] : target] }
     const { options, provider } = runtime(...[validPlan, ...batches, repaired].map((value) => JSON.stringify(value)))
     const result = generateSlides("Runtime validation", undefined, options)
-    if (recovers) await expect(result).resolves.toMatchObject({ slides: expect.any(Array) })
-    else await expect(result).rejects.toMatchObject({ code: "AI_RESPONSE_INVALID" })
+    // A slide that stays weak after its repair no longer costs the whole deck.
+    const deck = await result
+    expect(deck.slides.map((slide) => slide.title)).toEqual(validGeneratedDeck.slides.map((slide) => slide.title))
     expect(provider.complete).toHaveBeenNthCalledWith(5, expect.objectContaining({ aiStage: "repair", attempt: 0 }))
     expect(provider.complete).toHaveBeenCalledTimes(5)
   })

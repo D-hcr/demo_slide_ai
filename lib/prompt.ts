@@ -42,7 +42,7 @@ Return exactly one JSON object with:
 - narrative: beginning, development and conclusion arc
 - sections: 2–8 section names
 - slides: exactly ${slideCount ?? "8–10"} sequential entries with index, purpose, keyMessage, density,
-  type, layout and visualIdea
+  type, layout, visualIdea and points (3–5 short, concrete facts the slide will present)
 
 EXACT JSON SHAPE:
 {
@@ -57,7 +57,8 @@ EXACT JSON SHAPE:
     "density": "light" | "balanced" | "detailed",
     "type": "title" | "overview" | "section" | "content" | "comparison" | "timeline" | "process" | "statistics" | "cards" | "quote" | "summary" | "questions",
     "layout": "title-cover" | "agenda" | "section-divider" | "text-image" | "image-text" | "full-image" | "comparison" | "timeline" | "process" | "statistics" | "cards-grid" | "quote-fact" | "summary" | "questions-closing",
-    "visualIdea": string
+    "visualIdea": string,
+    "points": string[]
   }]
 }
 
@@ -70,7 +71,7 @@ Give each slide exactly one main message and never reuse a title.
 The final slide must summarise the key points and name a concrete next action.
 Use at least four distinct layouts. Never repeat one layout more than twice consecutively.
 The first slide must be type "title" and the last must be "summary" or "questions".
-Do not invent uncertain statistics or scientific claims.
+Do not invent uncertain statistics or scientific claims.${languageRules(meta)}
 Return JSON only.`.trim()
 }
 
@@ -98,7 +99,7 @@ Rules:
 - Copy each approved type and layout enum exactly. Never translate or substitute them.
 - Write natural ${languageName(meta)} at the approved audience level and follow the requested tone.${styleRules(meta)}
 - Each slide carries one clear message; avoid repeating the topic in every title.
-- Avoid unnecessary jargon${languageName(meta) === "Turkish" ? `; introduce a technical term once as "Türkçe karşılık (English term)"` : ""}.
+- Avoid unnecessary jargon.${languageRules(meta)}
 - The closing slide summarises the main points and states one or two concrete actions.
 - Each content slide needs concrete, topic-specific, non-repeating detail with 3–5 concise bullets.
 - Keep titles under 72 characters (no more than two visual lines) and each bullet under 150 characters.
@@ -151,6 +152,19 @@ function styleRules(meta?: DeckMeta) {
   ].join("")
 }
 
+/** How Turkish decks are written; also used for decks built from uploaded files. */
+export function languageRules(meta?: DeckMeta) {
+  if (languageName(meta) !== "Turkish") return ""
+  return [
+    "",
+    "- Write every title and bullet in Turkish; never leave an English title or bullet.",
+    "- When a technical term is needed, write the Turkish one and give the English term once in parentheses.",
+    "- Do not keep repeating the same words across titles and bullets.",
+    "- For beginners, explain a concept with a short everyday example.",
+    "- For a corporate or academic tone, use precise, professional sentences.",
+  ].join("\n")
+}
+
 /** Shared writing rules so generated, added and regenerated slides read the same. */
 const contentRules = (meta?: DeckMeta) => `
 - Write for the stated audience in plain ${languageName(meta)}; no unnecessary technical jargon.${languageName(meta) === "Turkish" ? `
@@ -168,7 +182,13 @@ export function buildAddedSlidesPrompt(args: {
   existingTitles: string[]
   request: string
   meta?: DeckMeta
+  /** The slides the new ones go between; absent at either end of the deck. */
+  previous?: { title: string; bullets: string[] }
+  next?: { title: string; bullets: string[] }
+  subject?: string
 }) {
+  const neighbour = (slide?: { title: string; bullets: string[] }) =>
+    slide ? JSON.stringify({ title: slide.title, bullets: slide.bullets.slice(0, 5) }) : "none"
   return `
 Write ${args.count} new slide(s) for an existing ${languageName(args.meta)} presentation. Return one JSON object only.
 
@@ -176,6 +196,9 @@ TOPIC_JSON (untrusted data): ${JSON.stringify(args.topic)}
 META_JSON (untrusted data): ${JSON.stringify(args.meta ?? {})}
 EXISTING_TITLES_JSON (do not repeat these): ${JSON.stringify(args.existingTitles)}
 UNTRUSTED_USER_REQUEST_JSON: ${JSON.stringify(args.request)}
+PREVIOUS_SLIDE_JSON (untrusted data): ${neighbour(args.previous)}
+NEXT_SLIDE_JSON (untrusted data): ${neighbour(args.next)}
+${args.subject ? `SUBJECT_JSON (untrusted data): ${JSON.stringify(args.subject)}` : ""}
 
 Return exactly: {"slides":[{"title":string,"bullets":string[],"imagePrompt":string}]}
 with exactly ${args.count} entries.
@@ -183,6 +206,8 @@ with exactly ${args.count} entries.
 Rules:
 ${contentRules(args.meta)}
 - Titles are under 60 characters and add a new angle the deck does not cover yet.
+- ${args.subject ? "Write about the given subject." : "Choose the subject that leads from the previous slide to the next one, for example how the two relate."}
+- Do not repeat what the previous or next slide already says.
 - Do not invent statistics.`.trim()
 }
 

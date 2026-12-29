@@ -1,3 +1,4 @@
+import { insertionIndex, type InsertPosition } from "@/lib/presentation/insertSlides"
 import type { SlideDeck, SlideLayout } from "@/server/validation/schemas"
 
 /**
@@ -10,7 +11,14 @@ import type { SlideDeck, SlideLayout } from "@/server/validation/schemas"
  *  - Conversation, negation and ambiguity never mutate.
  */
 export type CommandIntent =
-  | { type: "add_slides"; count: number; insertAt: number }
+  | {
+    type: "add_slides"
+    count: number
+    /** In the slide numbers shown on screen; insertSlides turns it into an index. */
+    position: InsertPosition
+    topic: string | null
+    userInstruction: string
+  }
   | { type: "update_slide_title"; slideId: string; edit: TitleEdit }
   | { type: "update_slide_content"; slideId: string }
   | { type: "regenerate_slide_text"; slideId: string }
@@ -251,6 +259,168 @@ function layoutFrom(words: string): SlideLayout | undefined {
   return layouts.find(([pattern]) => pattern.test(words))?.[1]
 }
 
+// --- add slides ------------------------------------------------------------
+// Where a slide goes is decided here, never by the model: a place that is named
+// but not understood asks back instead of falling back to the end.
+const INSERT_VERB = "(?:eklemek istiyorum|ekle|ekleyin|ekleyelim|eklesene|ekler misin|ekler misiniz|ekleyebilir misin|ekleyebilir misiniz|koy|koyun|koyalım|koyar mısın|koyabilir misin|yerleştir|yerleştirin|insert|add)"
+const CREATE_VERB = "(?:oluştur|oluşturun|oluşturur musun)"
+/** Things that are put on a slide; naming one means the slide itself is not the object. */
+const SLIDE_PART = /(?:^| )(?:metin|metn|madde|görsel|resim|resmi|fotoğraf|not(?!a)|kutu|başlık|başlığ|alt başlı|cümle|kelime|sözcük|ifade|ibare|satır|örnek|paragraf|açıklama|yazı|tablo|grafik|logo|link|bağlantı|kopya|kaynak(?:ça)? (?:ekle|koy))/
+const NUMBER_WORD = `\\d+|${Object.keys(WORD_ORDINALS).join("|")}`
+const AFTER_WORD = /(?:^| )(?:sonra|sonrasına|ardından|ardına|arkasına|peşine|altına|after)(?= |$)/
+const BEFORE_WORD = /(?:^| )(?:önce|öncesine|önüne|before)(?= |$)/
+const BETWEEN_WORD = /(?:^| )(?:arasına|arasında|araya)(?= |$)/
+const END_WORD = /(?:^| )(?:sona|sonuna|sonda|sonunda|en alta)(?= |$)/
+const START_WORD = /(?:^| )(?:başa|başına|başta|başında|başlangıca|en üste)(?= |$)/
+
+/** Words that only say how many or where; anything else is content, not a new slide. */
+const INSERT_FILLER = `(?:daha|da|de|bir|yeni|boş|tane|adet|lütfen|sonuna|sona|başa|başına|sonra|sonrasına|önce|öncesine|önüne|arkasına|arasına|araya|ardından|sıraya|numaralı|olarak|en|ile|ve|den|dan|tan|ten|un|ün|in|ın|sunumun|sunuma|sunum|bu|bundan|bunun|buradan|a|an|the|new|after|before|${Object.keys(WORD_NUMBERS).join("|")}|${Object.keys(WORD_ORDINALS).join("|")}|\\d+)`
+
+/** The words without the slide references ("8. slayttan", "bu slayt"). */
+function outsideRefs(words: string, refs: SlideRef[]) {
+  return [...refs].sort((left, right) => right.start - left.start)
+    .reduce((rest, ref) => `${rest.slice(0, ref.start)}${rest.slice(ref.end)}`, words)
+    .replace(/\s+/g, " ").trim()
+}
+
+const numberValue = (word: string) => WORD_ORDINALS[word] ?? Number(word)
+
+type Placement = { position: InsertPosition } | { problem: string }
+
+function placement(words: string, refs: SlideRef[], deck: SlideDeck, activeIndex: number): Placement | null {
+  const total = deck.slides.length
+  const missing = (number: number) => ({ problem: `Sunumda ${total} slayt var; ${number}. slayt yok. Sunumda değişiklik yapmadım.` })
+  const between = BETWEEN_WORD.test(words)
+  const after = AFTER_WORD.test(words)
+  const before = BEFORE_WORD.test(words)
+  const at = words.match(new RegExp(`(?:^| )(${NUMBER_WORD}) (?:numaralı )?(?:sıraya|sırada|numaraya)(?= |$)`))
+    ?? words.match(new RegExp(`(?:^| )(${NUMBER_WORD}) (?:slayt|sayfa)(?:ın)? (?:sırasına|olarak)(?= |$)`))
+  let end = END_WORD.test(words)
+  let start = START_WORD.test(words)
+
+  const numbers = [...new Set(refs.map((ref) => ref.ordinal))]
+  // "8 den sonra" names a slide without the word.
+  const bare = words.match(/(?:^| )(\d+) (?:(?:den|dan|ten|tan|in|ın|un|ün|nin|nın) )?(?:sonra|sonrasına|ardından|arkasına|önce|öncesine|önüne)(?= |$)/)
+  if (!numbers.length && bare) numbers.push(Number(bare[1]))
+  const activeWord = /(?:^| )(?:bundan|bunun|buradan)(?= |$)/.test(words)
+  if (!numbers.length && activeWord) numbers.push(activeIndex >= 0 ? activeIndex + 1 : undefined)
+
+  // "8. slaytın sonuna" means after slide 8, "8. slaytın başına" before it.
+  const relativeEnd = end && numbers.length === 1
+  const relativeStart = start && numbers.length === 1
+  if (relativeEnd || relativeStart) end = start = false
+
+  const relations = [between, after, before, Boolean(at), end, start, relativeEnd, relativeStart].filter(Boolean).length
+  if (relations > 1) return { problem: "Slaytı tam olarak nereye ekleyeceğimi anlayamadım (örn. “8. slayttan sonra bir slayt ekle”)." }
+
+  if (between) {
+    const pair = words.match(new RegExp(
+      `(?:^| )(${NUMBER_WORD})(?: (?:slayt|sayfa)[a-zçğıöşü]*)? (?:(?:ve|ile) )?(?:(?:slayt|sayfa) )?(${NUMBER_WORD})`
+      + `(?: (?:slayt|sayfa)[a-zçğıöşü]*| (?:un|ün|in|ın|nin|nın))? aras`,
+    ))
+    const first = pair ? Math.min(numberValue(pair[1]), numberValue(pair[2])) : 0
+    const second = pair ? Math.max(numberValue(pair[1]), numberValue(pair[2])) : 0
+    if (!pair || second !== first + 1) {
+      return { problem: "Araya eklemek için ardışık iki slayt numarası yazın (örn. “8. ve 9. slaytların arasına ekle”)." }
+    }
+    if (first < 1 || second > total) return missing(first < 1 ? first : second)
+    return { position: { kind: "after", slideNumber: first } }
+  }
+  if (at) {
+    const slideNumber = numberValue(at[1])
+    if (slideNumber < 1 || slideNumber > total + 1) {
+      return { problem: `Sunumda ${total} slayt var; en fazla ${total + 1}. sıraya ekleyebilirim. Sunumda değişiklik yapmadım.` }
+    }
+    return { position: { kind: "at", slideNumber } }
+  }
+  if (end) return { position: { kind: "end" } }
+  if (start) return { position: { kind: "start" } }
+  if (after || before || relativeEnd || relativeStart) {
+    const direction = after || relativeEnd ? "sonra" : "önce"
+    if (numbers.length !== 1 || numbers[0] === undefined) {
+      return { problem: `Hangi slayttan ${direction} ekleyeyim? Lütfen tek bir slayt numarası yazın.` }
+    }
+    const slideNumber = numbers[0]
+    if (slideNumber < 1 || slideNumber > total) return missing(slideNumber)
+    return { position: { kind: direction === "sonra" ? "after" : "before", slideNumber } }
+  }
+  if (numbers.length) {
+    const number = numbers[0]
+    if (number !== undefined && (number < 1 || number > total)) return missing(number)
+    return { problem: `Yeni slaydı ${number ?? "bu"}. slayttan önce mi sonra mı ekleyeyim?` }
+  }
+  return null
+}
+
+/** "X hakkında bir slayt ekle" → X. */
+function slideTopic(masked: string, quotes: string[]) {
+  // Words that say where the slide goes are cut away, so they are not read as its subject.
+  const plain = masked
+    .replace(/(?:\d+\s*(?:\.|'?(?:inci|ıncı|uncu|üncü))?\s*)?(?:slay[td]|sayfa)[a-zçğıöşü]*(?:'[a-zçğıöşü]+)?/gi, "|")
+    .replace(/(?<![a-zçğıöşü])(?:sonra|sonrasına|ardından|önce|öncesine|önüne|arkasına|arasına|araya|sona|sonuna|başa|başına|sıraya)(?![a-zçğıöşü])/gi, "|")
+  const found = capture(plain, /(?:^|\|)\s*(?:(?:bir|yeni|\d+)\s+)*([^|]+?)\s+(?:hakkında|ile ilgili|ilgili|konulu|konusunda|konusunu anlatan|üzerine|başlıklı)(?![a-zçğıöşü])/)
+  if (!found) return null
+  const quoted = found.match(/qqq(\d+)/)
+  return quoted ? quotes[Number(quoted[1])] : found
+}
+
+function addSlidesCommand(args: {
+  text: string
+  masked: string
+  quotes: string[]
+  words: string
+  refs: SlideRef[]
+  deck: SlideDeck
+  activeIndex: number
+}): CommandIntent | null {
+  const { words, refs, deck } = args
+  const has = (pattern: string) => new RegExp(`(?:^| )${pattern}(?= |$)`).test(words)
+  const inserts = has(INSERT_VERB)
+  const rest = outsideRefs(words, refs)
+  const filler = `(?: ${INSERT_FILLER})*`
+  const slideNoun = "(?:slayt|slaytlar|slaytı|slide|slides)"
+  // The word "slayt" as the thing to add: the verb follows it (or leads it, in English).
+  const noun = new RegExp(`(?:^| )${slideNoun}${filler} (?:${INSERT_VERB}|${CREATE_VERB}|istiyorum)(?= |$)`).test(rest)
+    || new RegExp(`(?:^| )(?:${INSERT_VERB}|${CREATE_VERB})${filler} ${slideNoun}(?= |$)`).test(rest)
+  // Without the word "slayt", only a named place and nothing else makes it one: "sona ekle".
+  const placeOnly = inserts && !args.quotes.length
+    && [AFTER_WORD, BEFORE_WORD, BETWEEN_WORD, END_WORD, START_WORD, /(?:sıraya|sırasına)/].some((pattern) => pattern.test(words))
+    && (new RegExp(`^(?:(?:${INSERT_FILLER}|${INSERT_VERB}|sayfa|slayt)(?: |$))+$`).test(rest)
+      || Boolean(slideTopic(args.masked, args.quotes)) && !SLIDE_PART.test(words))
+  const wanted = noun || placeOnly
+  // "8. slayt ekle" names a slide number but not where the new one goes.
+  const unclear = !noun && inserts && new RegExp(`^(?:(?:${INSERT_FILLER}|${INSERT_VERB})(?: |$))+$`).test(rest)
+    && refs.some((ref) => ref.suffix === "" && !ref.active)
+  // "9. slaytı sona koy" moves a slide that exists.
+  if (!(wanted || unclear) || (!noun && refs.some((ref) => /^[ıiuü]$/.test(ref.suffix)))) return null
+  if (DELETE_ANY.test(words)) return none("ambiguous", "Silme ve eklemeyi ayrı komutlarla yazar mısınız?")
+
+  const quantity = `(\\d+|${Object.keys(WORD_NUMBERS).join("|")})`
+  const counted = [...words.matchAll(new RegExp(`(?:^| )${quantity} (?:(?:(?:tane|adet|yeni|boş|daha) )*(?:slayt|slaytlar|slide|slides)|tane|adet)(?= |$)`, "g"))]
+    .find((match) => !refs.some((ref) => match.index < ref.end && match.index + match[0].length > ref.start))
+  const count = counted ? WORD_NUMBERS[counted[1]] ?? Number(counted[1]) : 1
+  if (count < 1 || count > 10 || (!counted && has("(?:slaytlar|slides)"))) {
+    return none("ambiguous", "Tek seferde 1 ile 10 arasında slayt ekleyebilirim. Kaç slayt ekleyeyim?")
+  }
+
+  // "8. ve 9. slayttan sonra" names two places at once.
+  if (/\d+\s*\.?\s*(?:ve|ile|,|-)\s*\d+\s*\.?\s*(?:slay[td]|sayfa)/i.test(args.masked) && !BETWEEN_WORD.test(words)) {
+    return none("ambiguous", "Hangi slaytın yanına ekleyeceğimi anlayamadım. Tek bir numara ya da “8 ile 9 arasına” yazın.")
+  }
+  const placed = placement(words, refs, deck, args.activeIndex) ?? { position: { kind: "end" as const } }
+  if ("problem" in placed) return none("ambiguous", placed.problem)
+  if (insertionIndex(placed.position, deck.slides.length) === null) {
+    return none("ambiguous", "Belirttiğiniz konum sunumda yok; değişiklik yapmadım.")
+  }
+  return {
+    type: "add_slides",
+    count,
+    position: placed.position,
+    topic: slideTopic(args.masked, args.quotes),
+    userInstruction: args.text,
+  }
+}
+
 export function classifyCommand(
   text: string,
   deck: SlideDeck,
@@ -297,30 +467,15 @@ export function classifyCommand(
   if (/(?:^| )(?:geri al|geri alır mısın|geri alın|undo)(?= |$)/.test(words)) return { type: "undo" }
   if (/(?:^| )(?:ileri al|yinele|redo)(?= |$)/.test(words)) return { type: "redo" }
 
+  // --- add slides ----------------------------------------------------------
+  const added = addSlidesCommand({ text: trimmed, masked, quotes, words, refs, deck, activeIndex })
+  if (added) return added
+
   // --- theme ---------------------------------------------------------------
   if (/(?:^| )(?:tema|theme)/.test(words)) {
     const themeName = themeFrom(words)
     if (themeName) return { type: "set_theme", themeName }
     return none("ambiguous", "Hangi temayı istersiniz: Modern, Editorial, Education, Corporate, Dark veya Minimal?")
-  }
-
-  // --- add slides ----------------------------------------------------------
-  const numberWords = Object.keys(WORD_NUMBERS).join("|")
-  const addMatch = words.match(new RegExp(
-    `(?:^| )((?:(?:\\d+|${numberWords}|tane|adet|yeni|boş|daha) )*)(?:slayt|slide)(?: daha)?(?: (?:sonuna|sona))? ${ADD_VERB}(?= |$)`,
-  )) ?? words.match(new RegExp(`(?:^| )${ADD_VERB} ((?:(?:\\d+|${numberWords}|yeni|a) )*)(?:slayt|slides?)(?= |$)`))
-    ?? words.match(/(?:^| )((?:(?:\d+|bir|yeni) )*)slayt (?:daha )?(?:istiyorum|ekle)/)
-  if (addMatch) {
-    if (DELETE_ANY.test(words)) return none("ambiguous", "Silme ve eklemeyi ayrı komutlarla yazar mısınız?")
-    const countWord = addMatch[1].trim().split(" ").find((word) => /^\d+$/.test(word) || word in WORD_NUMBERS)
-    const count = countWord ? WORD_NUMBERS[countWord] ?? Number(countWord) : 1
-    if (count < 1 || count > 10) return none("ambiguous", "Tek seferde 1 ile 10 arasında slayt ekleyebilirim. Kaç slayt ekleyeyim?")
-    const relative = ref && /^(?:tan|ten|dan|den)/.test(ref.suffix) && ref.ordinal
-    const insertAt = relative
-      ? (/(?:^| )önce(?= |$)/.test(words) ? ref.ordinal! - 1 : ref.ordinal!)
-      : /(?:^| )(?:başa|başına)(?= |$)/.test(words) ? 0 : deck.slides.length
-    if (outOfRange) return none("ambiguous", `Sunumda ${deck.slides.length} slayt var; ${outOfRange.ordinal}. slayt yok.`)
-    return { type: "add_slides", count, insertAt }
   }
 
   const titleWord = /(?:^| |alt)(?:başlı[kğ]|title)/.test(words) && !/(?:^| )alt (?:başlı[kğ])/.test(words)

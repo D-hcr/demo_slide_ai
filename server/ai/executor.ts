@@ -1,6 +1,6 @@
 import OpenAI from "openai"
 import type { z } from "zod"
-import { resolveAiConfig, type AiConfig } from "@/server/ai/config"
+import { resolveAiConfig, type AiConfig, type AiModelRole } from "@/server/ai/config"
 import { AiError, type AiPlanEntry, type AiValidationIssue } from "@/server/ai/errors"
 import { logAiEvent } from "@/server/ai/logger"
 
@@ -366,8 +366,20 @@ export async function executeAiJson<Schema extends z.ZodType>(args: {
   maxInvalidRetries?: 0 | 1
   batchIndex?: number
   expectedPlan?: AiPlanEntry[]
+  /** Which configured model to use; defaults to the planner or composer model by stage. */
+  modelRole?: AiModelRole
+  promptType?: string
+  retrievedChunkCount?: number
+  sourceCount?: number
 }): Promise<z.infer<Schema>> {
-  const resolvedConfig = args.config ?? resolveAiConfig()
+  const baseConfig = args.config ?? resolveAiConfig()
+  const role = args.modelRole ?? (args.aiStage === "planner" ? "planner" : "composer")
+  const resolvedConfig = { ...baseConfig, model: baseConfig.models?.[role] ?? baseConfig.model }
+  const facts = {
+    promptType: args.promptType,
+    retrievedChunkCount: args.retrievedChunkCount,
+    sourceCount: args.sourceCount,
+  }
   const config = args.maxOutputTokens
     ? { ...resolvedConfig, maxOutputTokens: Math.min(resolvedConfig.maxOutputTokens, args.maxOutputTokens) }
     : resolvedConfig
@@ -387,8 +399,8 @@ export async function executeAiJson<Schema extends z.ZodType>(args: {
     const controller = new AbortController()
     let timeoutId: ReturnType<typeof setTimeout> | undefined
 
+    const attemptStartedAt = Date.now()
     try {
-      const attemptStartedAt = Date.now()
       const timeout = new Promise<never>((_resolve, reject) => {
         timeoutId = setTimeout(() => {
           controller.abort()
@@ -423,6 +435,8 @@ export async function executeAiJson<Schema extends z.ZodType>(args: {
         attempt,
         batchIndex: args.batchIndex,
         elapsedMs: Date.now() - attemptStartedAt,
+        validationResult: "valid",
+        ...facts,
       })
       return parsed
     } catch (error) {
@@ -438,6 +452,9 @@ export async function executeAiJson<Schema extends z.ZodType>(args: {
           level: "warn",
           event: "response_invalid",
           stage: "response_validation",
+          validationResult: "invalid",
+          elapsedMs: Date.now() - attemptStartedAt,
+          ...facts,
           model: config.model,
           appRequestId: args.requestId,
           aiStage: args.aiStage,
@@ -458,6 +475,8 @@ export async function executeAiJson<Schema extends z.ZodType>(args: {
           level: "error",
           event: "provider_failure",
           stage: "timeout",
+          elapsedMs: Date.now() - attemptStartedAt,
+          ...facts,
           model: config.model,
           appRequestId: args.requestId,
           aiStage: args.aiStage,
@@ -479,6 +498,7 @@ export async function executeAiJson<Schema extends z.ZodType>(args: {
       logAiEvent({
         level: "warn",
         event: "retry_scheduled",
+        ...facts,
         stage: classified.code === "AI_RESPONSE_INVALID" ? "response_validation" : "request",
         model: config.model,
         appRequestId: args.requestId,

@@ -69,6 +69,7 @@ Copy `.env.example` and fill in:
 - `DATABASE_URL`: a PostgreSQL URL. Use verified TLS, for example `sslmode=verify-full`.
 - `GROQ_API_KEY`: AI provider key. It is resolved lazily when an AI operation runs, so builds do not require a real key.
 - `GROQ_MODEL`: Groq model name; defaults to the catalog-verified `openai/gpt-oss-20b`. The retired `llama-3.1-8b-instant` value is mapped to this model for local backward compatibility.
+- `GROQ_PLANNER_MODEL`, `GROQ_COMPOSER_MODEL`, `GROQ_CHAT_MODEL`: optional per-task models (deck plan, slide text, document answers and chat commands). Unset ones use `GROQ_MODEL`. To compare them on one fixed request (this calls Groq): `RUN_AI_EVAL=1 GROQ_PLANNER_MODEL=… node --env-file=.env.local node_modules/vitest/vitest.mjs run tests/ai/evaluation.test.ts`.
 - `AI_REQUEST_TIMEOUT_MS`, `AI_TOTAL_TIMEOUT_MS`: per-attempt and total AI deadlines.
 - `AI_MAX_RETRIES`, `AI_RETRY_DELAY_MS`: bounded application retry policy. The provider SDK has its own retries disabled.
 - `AI_MAX_OUTPUT_TOKENS`, `AI_MAX_RESPONSE_BYTES`: provider output-token and validated response-byte ceilings.
@@ -76,7 +77,28 @@ Copy `.env.example` and fill in:
 - `PDF_RENDER_TOKEN`: shared app-to-renderer secret.
 - `PDF_WORKER_LOCAL_URL`: optional, non-production, loopback-only renderer URL.
 
+- `EMBEDDING_PROVIDER`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING_DIMENSIONS`: optional semantic search over uploaded documents (`openai` or `openai-compatible`).
+- `VISION_PROVIDER`, `VISION_API_KEY`, `VISION_MODEL`, `VISION_BASE_URL`: optional picture analysis.
+
 `DATABASE_TLS_ALLOW_INSECURE_LOCAL=true` is an escape hatch only for non-production databases on loopback. It is rejected in production and for remote hosts.
+
+## Creating and editing
+
+- `/` is the chat-first screen: write a request, optionally attach files, send. `/new` redirects there.
+- Nothing is saved before sending. With files, a hidden draft (listed nowhere, removed after a day if abandoned) receives them and becomes the presentation when generation succeeds; the draft needs no migration of its own.
+- `/?sunum=<id>` keeps the conversation and offers opening, editing and PDF/PPTX download.
+- `/editor/<id>` is the slide editor (inspector, thumbnails, canvas); `/presentations` lists saved work.
+
+## Uploaded documents
+
+PDF, DOCX, PPTX, TXT and Markdown files attached in the chat become the source of its answers; PNG, JPEG and WebP files can be placed on slides.
+
+- The tables come from `drizzle/0001_workspace_knowledge.sql`. Apply it with `npx drizzle-kit migrate` against the intended database. Until then uploads report that the feature is not enabled and everything else works as before.
+- File bytes are stored in PostgreSQL and served only to their owner through `/api/assets/[id]`; there are no public or signed URLs.
+- A deck is planned from the retrieved passages first, the plan is checked, then slides are written in small batches. Every slide keeps its sources in metadata and speaker notes. Long files are sampled, not read in full.
+- Limits: documents 10 MB, pictures 8 MB, 30 files and 2,000 chunks per presentation.
+- Retrieved passages are sent to the AI provider as untrusted data. Answers without a supporting source are replaced by a "not found" message; the support itself is not verified beyond that.
+- Scanned PDFs are not read (there is no OCR). Full-text search matches words, so it does not find synonyms or a question asked in another language than the document.
 
 ## Runtime validation and limits
 

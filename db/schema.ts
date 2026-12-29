@@ -9,7 +9,10 @@ import {
   primaryKey,
   index,
   uniqueIndex,
+  foreignKey,
+  customType,
 } from "drizzle-orm/pg-core"
+import { sql } from "drizzle-orm"
 
 /**
  * Auth.js / NextAuth Drizzle Adapter tables
@@ -131,6 +134,87 @@ export const chatMessages = pgTable(
   })
 )
 
+/**
+ * Workspace knowledge: files a user uploads to one presentation. Nothing here is
+ * public; every read goes through an ownership-checked route.
+ */
+
+const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
+  dataType: () => "bytea",
+  toDriver: (value) => Buffer.from(value),
+  fromDriver: (value) => new Uint8Array(value),
+})
+
+export const knowledgeDocuments = pgTable(
+  "knowledge_documents",
+  {
+    id: text("id").primaryKey(),
+    userId: text("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The presentation the file belongs to. */
+    documentId: text("documentId").notNull(),
+    kind: varchar("kind", { length: 16 }).notNull(), // document|image
+    fileName: text("fileName").notNull(),
+    mimeType: text("mimeType").notNull(),
+    storageKey: text("storageKey").notNull(),
+    fileSize: integer("fileSize").notNull(),
+    sha256: varchar("sha256", { length: 64 }).notNull(),
+    status: varchar("status", { length: 16 }).notNull(), // uploading|processing|ready|failed
+    errorMessage: text("errorMessage"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => ({
+    // Owner and presentation must match each other, and go when the presentation goes.
+    documentFk: foreignKey({
+      name: "knowledge_documents_document_owner_fk",
+      columns: [t.documentId, t.userId],
+      foreignColumns: [documents.id, documents.userId],
+    }).onDelete("cascade"),
+    contentUq: uniqueIndex("knowledge_documents_document_sha_uq").on(t.documentId, t.sha256),
+    storageUq: uniqueIndex("knowledge_documents_storageKey_uq").on(t.storageKey),
+    scopeIdx: index("knowledge_documents_scope_idx").on(t.userId, t.documentId),
+  })
+)
+
+export const knowledgeChunks = pgTable(
+  "knowledge_chunks",
+  {
+    id: text("id").primaryKey(),
+    knowledgeDocumentId: text("knowledgeDocumentId")
+      .notNull()
+      .references(() => knowledgeDocuments.id, { onDelete: "cascade" }),
+    chunkIndex: integer("chunkIndex").notNull(),
+    content: text("content").notNull(),
+    pageNumber: integer("pageNumber"),
+    slideNumber: integer("slideNumber"),
+    heading: text("heading"),
+    tokenCount: integer("tokenCount").notNull(),
+    /** Plain array so any provider and dimension fits; no database extension needed. */
+    embedding: jsonb("embedding").$type<number[]>(),
+    /** Vectors from another model are never compared with each other. */
+    embeddingModel: text("embeddingModel"),
+    /** Lower-cased and folded in the application, so search does not depend on the database locale. */
+    searchText: text("searchText").notNull(),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => ({
+    orderUq: uniqueIndex("knowledge_chunks_document_index_uq").on(t.knowledgeDocumentId, t.chunkIndex),
+    searchIdx: index("knowledge_chunks_search_idx").using("gin", sql`to_tsvector('simple', ${t.searchText})`),
+  })
+)
+
+export const knowledgeBlobs = pgTable("knowledge_blobs", {
+  storageKey: text("storageKey").primaryKey(),
+  knowledgeDocumentId: text("knowledgeDocumentId")
+    .notNull()
+    .references(() => knowledgeDocuments.id, { onDelete: "cascade" }),
+  data: bytea("data").notNull(),
+  createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+})
+
 export const schema = {
   users,
   accounts,
@@ -138,4 +222,7 @@ export const schema = {
   verificationTokens,
   documents,
   chatMessages,
+  knowledgeDocuments,
+  knowledgeChunks,
+  knowledgeBlobs,
 }

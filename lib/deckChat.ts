@@ -19,6 +19,8 @@ import {
   type Slide,
   type SlideDeck,
 } from "@/server/validation/schemas"
+import { insertionIndex, insertionMessage, insertSlides } from "@/lib/presentation/insertSlides"
+import { deckUsesGeneratedImages, imagePolicy, needsGeneratedImage, withoutPendingImages } from "@/lib/presentation/imagePolicy"
 import { canonicalizeSlide, setSlideTitle, synchronizeSlideElements } from "@/lib/presentation/canonical"
 import { deletedSlides, type TrashEntry } from "@/lib/artifacts/slidesArtifact"
 import { normalizeImagePrompt } from "@/lib/image/normalization"
@@ -185,37 +187,6 @@ async function editedTitle(
   return command.title
 }
 
-const FALLBACK_ANGLES = [
-  "Örnek Senaryo", "Uygulama Adımları", "Sık Yapılan Hatalar", "Dikkat Edilecekler", "Temel Kavramlar",
-  "Avantaj ve Sınırlar", "Sıradaki Adımlar", "Kontrol Listesi", "Soru ve Cevap", "Kısa Özet",
-]
-
-/** Editable outline used only when the AI provider cannot write the new slides. */
-function outlineSlides(deck: SlideDeck, count: number, topic: string) {
-  const taken = new Set(deck.slides.map((slide) => slide.title.toLocaleLowerCase("tr-TR")))
-  return Array.from({ length: count }, () => {
-    let serial = 1
-    let title = ""
-    while (!title || taken.has(title.toLocaleLowerCase("tr-TR"))) {
-      const angle = FALLBACK_ANGLES[(serial - 1) % FALLBACK_ANGLES.length]
-      const suffix = serial > FALLBACK_ANGLES.length ? ` ${serial}` : ""
-      title = `${angle}${suffix}: ${topic}`.slice(0, LIMITS.slideTitleCharacters)
-      serial += 1
-    }
-    taken.add(title.toLocaleLowerCase("tr-TR"))
-    const angle = title.split(":")[0]
-    return {
-      title,
-      bullets: [
-        `${angle} için ana fikri buraya yazın`,
-        `${topic} üzerinden somut bir örnek ekleyin`,
-        "Dinleyicinin atacağı ilk adımı belirtin",
-      ],
-      imagePrompt: `${topic}, ${angle}, editorial presentation illustration, clear subject, 16:9 composition, negative space, no text, no labels, no watermark, no logos`,
-    }
-  })
-}
-
 async function addSlides(
   deck: SlideDeck,
   intent: Extract<CommandIntent, { type: "add_slides" }>,
@@ -224,26 +195,24 @@ async function addSlides(
   if (deck.slides.length + intent.count > LIMITS.slideCount) {
     return unchanged(`Slayt eklemedim: sunum en fazla ${LIMITS.slideCount} slayt olabilir, şu an ${deck.slides.length} slayt var.`)
   }
+  const at = insertionIndex(intent.position, deck.slides.length)
+  if (at === null) return unchanged("Slayt eklemedim: belirttiğiniz konum sunumda yok.")
   const idFactory = args.idFactory ?? (() => crypto.randomUUID())
-  const topic = deck.meta?.topic?.trim() || deck.title
-  let content: Array<{ title: string; bullets: string[]; imagePrompt: string }>
-  let outline = false
-  try {
-    content = (await composeAdditionalSlides({
-      count: intent.count,
-      topic,
-      existingTitles: deck.slides.map((slide) => slide.title),
-      request: args.userText,
-      meta: deck.meta,
-      options: args.ai,
-    })).slides
-  } catch (error) {
-    if (!(error instanceof AiError)) throw error
-    content = outlineSlides(deck, intent.count, topic)
-    outline = true
-  }
+  // A failed generation throws here, so the deck stays as it is.
+  const content = (await composeAdditionalSlides({
+    count: intent.count,
+    topic: deck.meta?.topic?.trim() || deck.title,
+    existingTitles: deck.slides.map((slide) => slide.title),
+    request: args.userText,
+    meta: deck.meta,
+    previous: deck.slides[at - 1],
+    next: deck.slides[at],
+    subject: intent.topic ?? undefined,
+    options: args.ai,
+  })).slides
   const usedIds = new Set(deck.slides.map((slide) => slide.id))
-  let previousLayout = deck.slides[intent.insertAt - 1]?.layout
+  const textOnly = imagePolicy(args.userText).noGeneratedImages || !deckUsesGeneratedImages(deck.slides)
+  let previousLayout = deck.slides[at - 1]?.layout
   const added = content.map((entry) => {
     const id = idFactory()
     if (!id || usedIds.has(id)) throw new AiError("AI_INVALID_COMMAND")
@@ -251,7 +220,7 @@ async function addSlides(
     const layout = previousLayout === "text-image" ? "image-text" : "text-image"
     previousLayout = layout
     const imagePrompt = normalizeImagePrompt(entry.imagePrompt)
-    return canonicalizeSlide({
+    const slide = canonicalizeSlide({
       id,
       type: "content",
       layout,
@@ -259,24 +228,30 @@ async function addSlides(
       bullets: entry.bullets,
       imagePrompt,
       visualBrief: imagePrompt,
-      ...(outline ? { contentSource: "plan-fallback" as const, notes: "Taslak içerik: düzenlemeniz gerekir." } : {}),
+      contentSource: "ai",
     }, idFactory)
+    return textOnly ? withoutPendingImages(slide) : slide
   })
-  const slides = [...deck.slides]
-  slides.splice(intent.insertAt, 0, ...added)
-  const positions = added.length === 1
-    ? `${intent.insertAt + 1}. slayt`
-    : `${intent.insertAt + 1}–${intent.insertAt + added.length}. slaytlar`
+  const inserted = insertSlides(deck.slides, intent.position, added)
+  if (!inserted) throw new AiError("AI_INVALID_COMMAND")
   return {
-    assistantText: report({
-      action: `${added.length} slayt eklendi`,
-      target: positions,
-      before: `${deck.slides.length} slayt`,
-      after: added.map((slide) => quoted(slide.title)).join(", "),
-      count: slides.length,
-    }) + (outline ? "\nNot: AI içerik üretemedi; taslak maddeler eklendi, lütfen düzenleyin." : ""),
-    updatedDeck: { ...deck, slides },
+    assistantText: [
+      insertionMessage(intent.position, inserted.index, added.length),
+      `Başlık: ${added.map((slide) => quoted(slide.title)).join(", ")}`,
+    ].join("\n"),
+    updatedDeck: { ...deck, slides: inserted.slides },
     focusSlideId: added[0].id,
+  }
+}
+
+/** A message that is only about pictures: nothing is generated and nothing with a picture is touched. */
+function keepTextOnly(deck: SlideDeck): RunResult {
+  const slides = deck.slides.map((slide) => slide.elements?.some(needsGeneratedImage) ? withoutPendingImages(slide) : slide)
+  const changed = slides.filter((slide, index) => slide !== deck.slides[index]).length
+  if (!changed) return unchanged("Bu sunumda üretilmeyi bekleyen görsel yok; değişiklik yapmadım. Yeni görsel üretmeyeceğim.")
+  return {
+    assistantText: `Görseli henüz olmayan ${changed} slaytı yalnızca metin düzenine aldım. Yeni görsel üretilmeyecek.`,
+    updatedDeck: { ...deck, slides },
   }
 }
 
@@ -437,6 +412,7 @@ async function executeIntent(
       ...patch,
       ...(keepTitle ? { title: target.title } : {}),
       contentSource: undefined,
+      sources: undefined,
     })
     return {
       assistantText: describeChange(
@@ -536,9 +512,21 @@ export async function runDeckChatCommand(args: RunArgs): Promise<RunResult> {
   const parsedDeck = slideDeckSchema.safeParse(args.deck)
   if (!parsedDeck.success) throw new AiError("AI_INVALID_COMMAND", { cause: parsedDeck.error })
   const deck = parsedDeck.data
+  const policy = imagePolicy(args.userText)
+  // What is left to do once the wishes about pictures are set aside.
+  const command = policy.noGeneratedImages ? policy.rest : args.userText
+  if (policy.noGeneratedImages && !command) {
+    // Reaching here with this wish means there is no file to take pictures from.
+    if (policy.documentImages) {
+      return { ...unchanged("Görsel alabileceğim bir doküman yok. PDF veya PPTX dosyası yükleyin; sunum değişmedi."), intent: "none" }
+    }
+    return deck.slides.length
+      ? { ...keepTextOnly(deck), intent: "none" }
+      : { ...unchanged("Sunumu oluştururken görsel üretmeyeceğim; konuyu yazın."), intent: "none" }
+  }
 
   if (deck.slides.length === 0) {
-    if (isConversationalOrNegated(args.userText)) {
+    if (isConversationalOrNegated(command)) {
       return { ...unchanged("Tamam, henüz bir sunum oluşturmadım. Hazır olduğunuzda konuyu yazın."), intent: "none" }
     }
     // What the user typed into the meta fields wins over what is read from the message.
@@ -558,6 +546,7 @@ export async function runDeckChatCommand(args: RunArgs): Promise<RunResult> {
       return { ...slide, id }
     })
     const slides = slidesWithIds.map((slide) => canonicalizeSlide(slide, idFactory))
+      .map((slide) => policy.noGeneratedImages ? withoutPendingImages(slide) : slide)
     const updatedDeck = slideDeckSchema.parse({
       ...deck,
       title: generated.title,
@@ -576,10 +565,10 @@ export async function runDeckChatCommand(args: RunArgs): Promise<RunResult> {
     }
   }
 
-  const intent = classifyCommand(args.userText, deck, { activeSlideId: args.activeSlideId })
+  const intent = classifyCommand(command, deck, { activeSlideId: args.activeSlideId })
   if (intent.type !== "model") return { ...await executeIntent(deck, intent, args), intent: intent.type }
 
-  const command = await runModelCommand({
+  const modelCommand = await runModelCommand({
     mode: intent.scope === "all-titles" ? "all-titles" : "general",
     ai: args.ai,
     prompt: intent.scope === "all-titles"
@@ -602,22 +591,22 @@ export async function runDeckChatCommand(args: RunArgs): Promise<RunResult> {
         ].join("\n"),
   })
   // Destructive and structural commands are decided by the router, never by the model.
-  if (command.type === "DELETE_SLIDE" || command.type === "ADD_SLIDE") throw new AiError("AI_INVALID_COMMAND")
-  if (command.type === "REORDER_SLIDES" && intent.scope !== "reorder") throw new AiError("AI_INVALID_COMMAND")
-  if (command.type === "UPDATE_ALL_TITLES" && intent.scope !== "all-titles") throw new AiError("AI_INVALID_COMMAND")
-  if ("slideId" in command) {
+  if (modelCommand.type === "DELETE_SLIDE" || modelCommand.type === "ADD_SLIDE") throw new AiError("AI_INVALID_COMMAND")
+  if (modelCommand.type === "REORDER_SLIDES" && intent.scope !== "reorder") throw new AiError("AI_INVALID_COMMAND")
+  if (modelCommand.type === "UPDATE_ALL_TITLES" && intent.scope !== "all-titles") throw new AiError("AI_INVALID_COMMAND")
+  if ("slideId" in modelCommand) {
     if (!intent.slideId) {
       return { ...unchanged("Hangi slaytta değişiklik yapayım? Lütfen numarasını yazın."), intent: "none" }
     }
-    if (command.slideId !== intent.slideId) throw new AiError("AI_INVALID_COMMAND")
+    if (modelCommand.slideId !== intent.slideId) throw new AiError("AI_INVALID_COMMAND")
   }
 
-  const applied = applyChatCommand(deck, command, args.idFactory)
+  const applied = applyChatCommand(deck, modelCommand, args.idFactory)
   if (!applied.changed) return { ...unchanged(applied.assistantText), intent: "none" }
   return {
     assistantText: describeChange("Değişiklik uygulandı", deck, applied.deck),
     updatedDeck: applied.deck,
-    ...("slideId" in command ? { focusSlideId: command.slideId } : {}),
+    ...("slideId" in modelCommand ? { focusSlideId: modelCommand.slideId } : {}),
     intent: intent.type,
   }
 }

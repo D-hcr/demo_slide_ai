@@ -36,28 +36,20 @@ const aiConfig: AiConfig = {
 }
 
 describe("typed chat commands", () => {
-  it("adds slides without regenerating the deck, falling back to an outline when AI fails", async () => {
+  it("leaves the deck alone when the AI cannot write the new slides", async () => {
     const deck = makeDeck(9)
-    let nextId = 0
+    const before = structuredClone(deck)
     const provider: AiProvider = {
-      complete: vi.fn(async () => { throw new Error("planner must not run") }),
+      complete: vi.fn(async () => { throw new Error("provider down") }),
     }
-    const result = await runDeckChatCommand({
+    await expect(runDeckChatCommand({
       userText: "Sonuna 2 slayt daha ekle",
       deck,
       messages: [],
       ai: { provider, config: aiConfig },
-      idFactory: () => `server-slide-${++nextId}`,
-    })
-    expect(result.updatedDeck?.slides).toHaveLength(11)
-    expect(result.updatedDeck?.slides.slice(-2).every((slide) =>
-      slide.id.startsWith("server-slide-") &&
-      slide.elements && slide.elements.length > 0 &&
-      slide.bullets.length === 3 && slide.imagePrompt.includes("no text"),
-    )).toBe(true)
+    })).rejects.toThrow()
     expect(provider.complete).toHaveBeenCalledTimes(1)
-    expect(result.updatedDeck?.slides.slice(0, 9)).toEqual(deck.slides)
-    expect(result.assistantText).toContain("taslak maddeler")
+    expect(deck).toEqual(before)
   })
 
   it("routes duplicate, delete, move, theme and layout commands deterministically", async () => {

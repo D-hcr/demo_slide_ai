@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { LIMITS } from "@/server/validation/limits"
+import { ASSET_URL_PATTERN } from "@/lib/knowledge/shared"
 
 const trimmedString = (minimum: number, maximum: number) =>
   z.string().trim().min(minimum).max(maximum)
@@ -99,7 +100,9 @@ export const slideContentSchema = z.object({
 
 export const slideImageSchema = z.object({
   imagePrompt: z.string().trim().max(LIMITS.imagePromptCharacters),
-  imageUrl: z.string().trim().url().max(LIMITS.imageUrlCharacters).optional(),
+  // A web address, or an uploaded picture served only to its owner.
+  imageUrl: z.union([z.string().trim().url(), z.string().regex(ASSET_URL_PATTERN)])
+    .pipe(z.string().max(LIMITS.imageUrlCharacters)).optional(),
 }).strict()
 
 export const slideNotesSchema = z.string().max(LIMITS.speakerNotesCharacters)
@@ -174,6 +177,17 @@ const slideStyleSchema = z.object({
   accent: z.string().trim().max(100).optional(),
 }).strict()
 
+/** Where the text of a slide built from uploaded files came from. */
+export const slideSourceSchema = z.object({
+  sourceDocumentId: slideIdSchema,
+  sourceFileName: trimmedString(1, 200),
+  sourcePage: z.number().int().min(1).max(10_000).optional(),
+  sourceSlide: z.number().int().min(1).max(10_000).optional(),
+  sourceHeading: z.string().trim().max(160).optional(),
+}).strict()
+
+export type SlideSource = z.infer<typeof slideSourceSchema>
+
 export const slideSchema = z.object({
   id: slideIdSchema,
   type: slideTypeSchema.optional(),
@@ -194,6 +208,7 @@ export const slideSchema = z.object({
   }).strict().optional(),
   style: slideStyleSchema.optional(),
   notes: slideNotesSchema.optional(),
+  sources: z.array(slideSourceSchema).max(8).optional(),
 }).strict()
 
 export const aiSlideSchema = slideSchema.omit({
@@ -202,6 +217,7 @@ export const aiSlideSchema = slideSchema.omit({
   style: true,
   elements: true,
   background: true,
+  sources: true,
 }).strict()
 
 export const composedSlideSchema = aiSlideSchema.extend({
@@ -303,6 +319,8 @@ export const presentationPlanSlideSchema = z.object({
   type: slideTypeSchema,
   layout: slideLayoutSchema,
   visualIdea: trimmedString(1, LIMITS.imagePromptCharacters),
+  /** Concrete facts for the slide; also what a fallback slide is written from. */
+  points: z.array(trimmedString(1, LIMITS.bulletCharacters)).max(5).optional(),
 }).strict()
 
 const presentationPlanObjectSchema = (minimum: number, maximum: number) => z.object({
@@ -477,6 +495,8 @@ export const generatePresentationRequestSchema = z.object({
   customThemeId: documentIdSchema.optional(),
   visualStyle: trimmedString(1, LIMITS.visualStyleCharacters).optional(),
   instructions: trimmedString(1, LIMITS.instructionsCharacters).optional(),
+  /** A draft holding the selected files; the deck is built from them. */
+  documentId: documentIdSchema.optional(),
 }).strict()
 
 export const regenerateSlideRequestSchema = z.object({
@@ -508,15 +528,16 @@ export const documentMetadataRequestSchema = z.object({
   message: "At least one metadata field is required",
 })
 
+/** A presentation is only started by a request the user wrote. */
 export const createDocumentRequestSchema = z.object({
-  title: trimmedString(1, LIMITS.deckTitleCharacters).optional(),
-  themeName: themeNameSchema.optional(),
+  prompt: trimmedString(1, LIMITS.chatMessageCharacters),
 }).strict()
 
 export const chatRequestSchema = z.object({
   text: trimmedString(1, LIMITS.chatMessageCharacters),
   commandId: slideIdSchema.optional(),
   activeSlideId: slideIdSchema.optional(),
+  sourceMode: z.enum(["sources", "general"]).optional(),
 }).strict()
 
 export const imageGenerationRequestSchema = z.object({

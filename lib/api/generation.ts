@@ -12,6 +12,8 @@ export type GenerationRequest = {
   customThemeId?: string
   visualStyle?: string
   instructions?: string
+  /** A draft holding the files the deck is built from. */
+  documentId?: string
 }
 
 export class GenerationError extends Error {
