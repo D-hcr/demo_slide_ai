@@ -45,9 +45,10 @@ async function runChatJob(args: {
   commandId?: string
   activeSlideId?: string
   sourceMode?: "sources" | "general"
+  imageId?: string
   document: OwnedDocument
 }) {
-  const { requestId, documentId, userId, inputText, commandId, activeSlideId, sourceMode, document } = args
+  const { requestId, documentId, userId, inputText, commandId, activeSlideId, sourceMode, imageId, document } = args
   const extracted = extractSlidesStateFromDoc(document)
   const recentDescending = await db
     .select({ role: schema.chatMessages.role, content: schema.chatMessages.content })
@@ -58,6 +59,7 @@ async function runChatJob(args: {
   const result = await runWorkspaceCommand({
     scope: { userId, documentId },
     sourceMode,
+    imageId,
     userText: inputText,
     deck: extracted.state.deck,
     messages: recentDescending.reverse(),
@@ -273,6 +275,7 @@ export async function POST(request: Request, context: Context) {
       commandId: input.commandId,
       activeSlideId: input.activeSlideId,
       sourceMode: input.sourceMode,
+      imageId: input.imageId,
       document,
     })
     activeChatJobs.set(jobKey, job)

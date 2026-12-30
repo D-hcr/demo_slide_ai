@@ -98,7 +98,7 @@ describe("editing on the slide", () => {
   })
 
   it("keeps the inspector closed by preference and limits image fields to advanced ones", async () => {
-    expect(await readFile("components/slides/SlideWorkspace.tsx", "utf8")).toContain("useInspectorPreference()")
+    expect(await readFile("components/slides/SlideWorkspace.tsx", "utf8")).toContain("usePanelLayout(userId)")
     const inspector = await readFile("components/slides/ActiveSlideEditor.tsx", "utf8")
     for (const label of ["Alt metin", "Fit", "Zoom", "Odak X", "Image prompt"]) expect(inspector).toContain(label)
     expect(inspector).not.toContain("Görsel URL")
@@ -124,7 +124,7 @@ describe("PDF worker status", () => {
     expect(button(html, "PPTX indir")).not.toContain('disabled=""')
   })
 
-  it.each([["ready", "PDF worker hazır"], ["checking", "PDF worker kontrol ediliyor"]] as const)("shows %s", (status, label) => {
+  it.each([["ready", "PDF hazır"], ["checking", "PDF worker kontrol ediliyor"]] as const)("shows %s", (status, label) => {
     const html = toolbar(status)
     expect(html).toContain(label)
     expect(button(html, "PDF indir")).not.toContain('disabled=""')

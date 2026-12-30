@@ -2,14 +2,14 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { useState } from "react"
+import { useState, type Ref } from "react"
 import { usePresentations } from "@/components/layout/presentations-context"
 import { updatedLabel, visiblePresentations } from "@/lib/ui/presentationList"
 import { editorPath } from "./navigation"
 import { usePresentationActions } from "./usePresentationActions"
 
 /** The sidebar's history of presentations, newest first. */
-export default function PresentationHistory() {
+export default function PresentationHistory({ searchRef }: { searchRef?: Ref<HTMLInputElement> }) {
   const pathname = usePathname()
   const { presentations } = usePresentations()
   const { error, rename, duplicate, remove } = usePresentationActions()
@@ -31,6 +31,7 @@ export default function PresentationHistory() {
     <section aria-label="Sunum geçmişi" className="hidden min-h-0 flex-1 flex-col md:flex">
       <div className="p-2">
         <input
+          ref={searchRef}
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}

@@ -107,7 +107,7 @@ export function settleSlide<T extends SettleSlide>(
 ): T {
   const seen = earlier.flatMap((item) => item.bullets)
   const usable = (bullet: string, chosen: string[]) =>
-    isMeaningfulBullet(bullet) && !isGenericFiller(bullet)
+    isMeaningfulBullet(bullet) && !isGenericFiller(bullet) && !isRepeatedBullet(bullet, slide.title)
     && ![...seen, ...chosen].some((other) => isRepeatedBullet(bullet, other))
   const bullets: string[] = []
   for (const bullet of slide.bullets) if (bullets.length < MAXIMUM_BULLETS && usable(bullet, bullets)) bullets.push(bullet)

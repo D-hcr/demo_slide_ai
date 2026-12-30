@@ -191,7 +191,7 @@ function supported(slides: z.infer<typeof groundedSlide>[], chunks: StoredChunk[
   return slides.flatMap((slide) => {
     const sources = pick(chunks, slide.sources)
     return sources.length
-      ? [{ title: stripCitations(slide.title), bullets: slide.bullets.map(stripCitations).filter(Boolean), imagePrompt: slide.imagePrompt, sources }]
+      ? [{ title: stripCitations(slide.title), bullets: slide.bullets.map((bullet) => stripCitations(bullet)).filter(Boolean), imagePrompt: slide.imagePrompt, sources }]
       : []
   }).filter((slide) => slide.title)
 }

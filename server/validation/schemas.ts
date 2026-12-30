@@ -128,6 +128,14 @@ const borderSchema = z.object({
   style: z.enum(["solid", "dashed", "dotted"]).default("solid"),
 }).strict()
 
+/** Where a picture came from; `page`/`slide` point into the uploaded file it was taken from. */
+export const imageSourceSchema = z.object({
+  type: z.enum(["generated", "extracted-from-document", "user-uploaded", "fallback"]),
+  sourceDocumentId: slideIdSchema.optional(),
+  page: z.number().int().min(1).max(10_000).optional(),
+  slide: z.number().int().min(1).max(10_000).optional(),
+}).strict()
+
 export const presentationElementSchema = z.object({
   id: slideIdSchema,
   type: presentationElementTypeSchema,
@@ -161,6 +169,9 @@ export const presentationElementSchema = z.object({
   imageUrl: slideImageSchema.shape.imageUrl,
   imagePrompt: slideImageSchema.shape.imagePrompt.optional(),
   imageFallback: z.boolean().optional(),
+  imageSource: imageSourceSchema.optional(),
+  /** The person chose to let this picture lie over text; it is then left alone. */
+  allowOverlap: z.boolean().optional(),
   crop: cropSchema.optional(),
   altText: z.string().trim().max(LIMITS.altTextCharacters).optional(),
   hidden: z.boolean().default(false),
@@ -538,6 +549,8 @@ export const chatRequestSchema = z.object({
   commandId: slideIdSchema.optional(),
   activeSlideId: slideIdSchema.optional(),
   sourceMode: z.enum(["sources", "general"]).optional(),
+  /** The picture attached in the chat, for commands such as "bu görseli ekle". */
+  imageId: documentIdSchema.optional(),
 }).strict()
 
 export const imageGenerationRequestSchema = z.object({
@@ -608,6 +621,7 @@ export type SlideDeck = z.infer<typeof slideDeckSchema>
 export type SlideLayout = z.infer<typeof slideLayoutSchema>
 export type SlideTheme = z.infer<typeof slideThemeSchema>
 export type PresentationElement = z.infer<typeof presentationElementSchema>
+export type ImageSource = z.infer<typeof imageSourceSchema>
 export type PresentationPlan = z.infer<typeof presentationPlanSchema>
 export type DeckMeta = z.infer<typeof deckMetaSchema>
 export type SlidesArtifact = z.infer<typeof slidesArtifactSchema>

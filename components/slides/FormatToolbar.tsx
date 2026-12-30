@@ -113,7 +113,8 @@ export default function FormatToolbar({
   theme: SlideTheme
   selectedIds: readonly string[]
   onChange: (slide: Slide) => void
-  onClear: () => void
+  /** Absent where "Seçimi bırak" is offered beside these tools. */
+  onClear?: () => void
 }) {
   const stored = selectedTextElements(slide.elements ?? [], selectedIds)
   // What is on screen, including what the theme fills in, is what the controls show.
@@ -155,10 +156,10 @@ export default function FormatToolbar({
   const changeSize = (next: number | { step: number }) => onChange(setFontSize(slide, ids, resolved, next))
 
   return (
-    <div role="group" aria-label="Metin biçimlendirme" className="flex flex-wrap items-center gap-1">
+    <div role="group" aria-label="Metin biçimlendirme" className="flex w-full flex-wrap items-center gap-x-1 gap-y-2">
       <Select
         aria-label="Yazı tipi"
-        className="!w-32"
+        className="!w-28"
         value={family ?? MIXED}
         options={[{ value: "", label: "Tema yazı tipi" }, ...THEME_FONT_KEYS.map((font) => ({ value: THEME_FONTS[font].css, label: THEME_FONTS[font].label }))]}
         onChange={(value) => apply({ fontFamily: value || undefined })}
@@ -196,7 +197,7 @@ export default function FormatToolbar({
       />
       <Select
         aria-label="Harf aralığı"
-        className="!w-28"
+        className="!w-24"
         value={letterSpacing === undefined ? MIXED : String(letterSpacing)}
         options={withCurrent([["-0.02", "Sıkı"], ["0", "Normal aralık"], ["0.02", "Açık"], ["0.05", "Geniş"], ["0.1", "Çok geniş"]].map(([value, label]) => ({ value, label })), letterSpacing)}
         onChange={(value) => apply({ letterSpacing: Number(value) })}
@@ -204,7 +205,7 @@ export default function FormatToolbar({
       {stored.some((element) => element.type === "list") ? (
         <Select
           aria-label="Madde stili"
-          className="!w-28"
+          className="!w-24"
           value={listStyle ?? MIXED}
           options={[{ value: "disc", label: "● Nokta" }, { value: "circle", label: "○ Halka" }, { value: "square", label: "■ Kare" }, { value: "number", label: "1. Numara" }, { value: "none", label: "İşaretsiz" }]}
           onChange={(value) => apply({ listStyle: value as PresentationElement["listStyle"] })}
@@ -233,8 +234,8 @@ export default function FormatToolbar({
         onChange={(value) => apply({ opacity: Number(value) / 100 })}
       />
       <button type="button" className="ui-btn" title="Metne sığmayan kutuları aşağı doğru büyütür" onClick={() => onChange(fitBoxes(slide, ids, resolved))}>Kutuyu büyüt</button>
-      {stored.length > 1 ? <span className="text-xs font-medium text-accent-ink">{stored.length} metin seçili</span> : null}
-      <button type="button" className="ui-btn" onClick={onClear}>Seçimi bırak</button>
+      {stored.length > 1 ? <span className="text-xs font-medium text-accent-ink" title={`${stored.length} metin seçili`}>{stored.length} seçili</span> : null}
+      {onClear ? <button type="button" className="ui-btn" onClick={onClear}>Seçimi bırak</button> : null}
     </div>
   )
 }

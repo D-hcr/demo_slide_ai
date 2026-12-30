@@ -10,9 +10,11 @@ import type {
   CustomTheme,
   CustomThemeInput,
   ThemeFont,
+  ImageSource,
 } from "@/server/validation/schemas"
 
 export type {
+  ImageSource,
   CustomTheme,
   CustomThemeInput,
   ThemeFont,

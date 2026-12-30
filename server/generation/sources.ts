@@ -22,5 +22,5 @@ export async function draftSources(userId: string, documentId: string) {
   if (documents.length && !ready) {
     throw new ApiError("VALIDATION_ERROR", 400, "Yüklediğiniz dokümanlar işlenemedi. Dosyayı kaldırıp yeniden yükleyin.")
   }
-  return { hasDocuments: ready, images: files.filter((file) => file.kind === "image" && file.status === "ready") }
+  return { hasDocuments: ready }
 }

@@ -1,5 +1,4 @@
 /** Small per-browser conveniences. Nothing here is part of a document. */
-export const INSPECTOR_OPEN_KEY = "slide-ai:inspector-open"
 export const LAST_EXPORT_KEY = "slide-ai:last-export"
 
 export type LastExport = {
@@ -9,34 +8,7 @@ export type LastExport = {
   at: string
 }
 
-type ReadableStorage = Pick<Storage, "getItem">
 type WritableStorage = Pick<Storage, "setItem">
-
-export function readInspectorOpen(storage: ReadableStorage): boolean {
-  try {
-    return storage.getItem(INSPECTOR_OPEN_KEY) === "true"
-  } catch {
-    return false
-  }
-}
-
-/** The remembered choice, or null when the user never made one. */
-export function readInspectorChoice(storage: ReadableStorage): boolean | null {
-  try {
-    const value = storage.getItem(INSPECTOR_OPEN_KEY)
-    return value === "true" ? true : value === "false" ? false : null
-  } catch {
-    return null
-  }
-}
-
-export function writeInspectorOpen(storage: WritableStorage, open: boolean) {
-  try {
-    storage.setItem(INSPECTOR_OPEN_KEY, String(open))
-  } catch {
-    // Blocked storage only means the choice is not remembered.
-  }
-}
 
 export function parseLastExport(raw: string | null): LastExport | null {
   if (!raw) return null

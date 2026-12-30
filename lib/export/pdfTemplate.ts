@@ -43,7 +43,6 @@ function cssGradient(theme: SlideTheme) {
   }
 }
 
-const FALLBACK_ART = (theme: SlideTheme) => `<svg viewBox="0 0 160 110" style="width:28%;max-width:96px"><rect x="8" y="10" width="144" height="90" rx="${Math.min(16, theme.tokens.radius)}" fill="${theme.tokens.surfaceElevated}"/><circle cx="116" cy="36" r="12" fill="${theme.tokens.accentSecondary}"/><path d="M22 88 L62 42 L92 76 L108 60 L138 88 Z" fill="${theme.tokens.accent}"/></svg>`
 
 /** Escaped inline CSS from a property map; font stacks contain quotes. */
 function inlineStyle(entries: Record<string, string | number | undefined>) {
@@ -53,7 +52,7 @@ function inlineStyle(entries: Record<string, string | number | undefined>) {
     .join(";")
 }
 
-function elementHtml(element: ResolvedElement, theme: SlideTheme) {
+function elementHtml(element: ResolvedElement) {
   const border = borderCss(element.border) as { border?: string; borderTop?: string }
   const box = {
     left: `${element.x * PRESENTATION_WIDTH}px`,
@@ -71,11 +70,8 @@ function elementHtml(element: ResolvedElement, theme: SlideTheme) {
   }
   if (element.type === "shape") return `<div class="element" style="${inlineStyle(box)}"></div>`
   if (element.type === "image") {
-    if (!element.imageUrl) {
-      // A cover keeps a plain backdrop; a chosen placeholder keeps a small mark.
-      const art = element.width >= 0.99 && element.height >= 0.99 ? "" : FALLBACK_ART(theme)
-      return `<div class="element imageFallback" style="${inlineStyle({ ...box, background: theme.tokens.accentSoft })}">${art}</div>`
-    }
+    // Without the picture there is nothing to draw: the text already has the room.
+    if (!element.imageUrl) return ""
     const crop = element.crop
     return `<div class="element imageElement" style="${inlineStyle(box)}"><img src="${escapeAttr(element.imageUrl)}" alt="${escapeAttr(element.altText ?? "")}" style="object-fit:${crop?.objectFit ?? "cover"};object-position:${(crop?.focalX ?? 0.5) * 100}% ${(crop?.focalY ?? 0.5) * 100}%;transform:scale(${crop?.zoom ?? 1})" /></div>`
   }
@@ -112,7 +108,7 @@ function elementHtml(element: ResolvedElement, theme: SlideTheme) {
 
 function canonicalSlideHtml(slide: PdfSlide, theme: SlideTheme) {
   const unavailableImages = new Set((slide.elements ?? [])
-    .filter((element) => element.type === "image" && !element.imageUrl && !element.imageFallback)
+    .filter((element) => element.type === "image" && !element.imageUrl)
     .map((element) => element.id))
   const visuals = resolveSlideVisuals(
     { ...slide, title: slide.title ?? "", bullets: slide.bullets ?? [] } as Slide,
@@ -126,7 +122,7 @@ function canonicalSlideHtml(slide: PdfSlide, theme: SlideTheme) {
   const elements = visuals.elements
     .filter((element) => !element.collapsed)
     .sort((left, right) => left.zIndex - right.zIndex)
-    .map((element) => elementHtml(element, theme))
+    .map((element) => elementHtml(element))
     .join("")
   return `<section class="slide canonicalSlide" style="${inlineStyle({ background: visuals.background })}">${decorations}${elements}</section>`
 }
@@ -161,7 +157,7 @@ export function buildSlidesHtml(slides: PdfSlide[], theme: ExportTheme) {
       if (layout === "full-image") {
         const bgEl = imageUrl
           ? `<div class="bgCover" style="background-image:url('${escapeAttr(imageUrl)}')"></div>`
-          : `<div class="bgPlaceholder"></div>`
+          : ``
 
         const overlayEl = overlayEnabled ? `<div class="overlay"></div>` : ``
 
@@ -204,19 +200,19 @@ export function buildSlidesHtml(slides: PdfSlide[], theme: ExportTheme) {
           }
         </div>
       `
-      const imageBlock = imageUrl
-        ? `<div class="imgCol">
+      if (!imageUrl) {
+        return `
+        <section class="slide">
+          <div class="grid textOnly">${textBlock}</div>
+          <div class="footer">Slide AI</div>
+        </section>
+      `
+      }
+      const imageBlock = `<div class="imgCol">
             <div class="imgWrap hasImg">
               <img class="img" src="${escapeAttr(imageUrl)}" />
             </div>
           </div>`
-        : `<div class="imgCol placeholder">
-            <div class="imgWrap phBox">
-              <div class="phTitle">Görsel yok</div>
-              <div class="phSub">ImagePrompt ekleyip “Regenerate Image” yapabilirsin.</div>
-            </div>
-          </div>`
-
 
       return `
         <section class="slide">
@@ -262,7 +258,6 @@ export function buildSlidesHtml(slides: PdfSlide[], theme: ExportTheme) {
         .canonicalList { margin: 0; padding-left: 28px; list-style: disc; }
         .canonicalList li { overflow-wrap: normal; word-break: normal; }
         .imageElement img { width: 100%; height: 100%; display: block; }
-        .imageFallback { display:flex; align-items:center; justify-content:center; }
 
         .topBar {
           display:flex;
@@ -352,40 +347,15 @@ export function buildSlidesHtml(slides: PdfSlide[], theme: ExportTheme) {
           transform: translateZ(0);
         }
 
-        .imgCol.placeholder .phBox{
-          width: 100%;
-          height: 78%;
-          border-radius: ${radius}px;
-          background: rgba(0,0,0,0.06);
-          border: 1px dashed rgba(0,0,0,0.22);
-          display:flex;
-          flex-direction:column;
-          align-items:center;
-          justify-content:center;
-          text-align:center;
-          padding: 26px;
-          box-sizing:border-box;
-        }
-        .phTitle{ font-size: 20px; font-weight: 700; opacity: 0.75; margin-bottom: 8px;}
-        .phSub{ font-size: 14px; opacity: 0.6; line-height: 1.4; max-width: 320px;}
 
         /* FULL IMAGE */
         .fullImage { padding: 0; background: ${g ? g : bg}; }
         .fullImage .bgCover,
-        .fullImage .bgPlaceholder {
-          position: absolute;
-          inset: 0;
-          width: 1280px;
-          height: 720px;
-        }
         .fullImage .bgCover {
           background-size: cover;
           background-position: center;
           background-repeat: no-repeat;
           transform: translateZ(0);
-        }
-        .fullImage .bgPlaceholder {
-          background: ${g ? g : `linear-gradient(135deg, rgba(0,0,0,0.10), rgba(0,0,0,0.25))`};
         }
         .fullImage .overlay {
           position: absolute;

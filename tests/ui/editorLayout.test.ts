@@ -15,7 +15,6 @@ import { resolveSlideVisuals } from "../../lib/presentation/theming"
 import { getThemeByName } from "../../lib/slideThemes"
 import { buildSlideTheme, completeThemeInput, DEFAULT_CUSTOM_THEME, PALETTE_FIELDS, themeInputFrom } from "../../lib/theme/customTheme"
 import { parseColor, rgbText } from "../../lib/ui/color"
-import { readInspectorChoice } from "../../lib/ui/preferences"
 import type { CustomTheme, PresentationElement, Slide } from "../../types/slide"
 
 vi.mock("next/link", () => ({ default: (props: Record<string, unknown>) => createElement("a", props) }))
@@ -68,12 +67,6 @@ describe("editor columns", () => {
     const rail = await readFile("components/slides/SlideList.tsx", "utf8")
     expect(chat).toContain("w-80 shrink-0")
     expect(rail).toContain("min-h-0 w-[190px] shrink-0 overflow-y-auto")
-  })
-
-  it("tells a stored inspector choice apart from none", () => {
-    expect(readInspectorChoice({ getItem: () => "true" })).toBe(true)
-    expect(readInspectorChoice({ getItem: () => "false" })).toBe(false)
-    expect(readInspectorChoice({ getItem: () => null })).toBeNull()
   })
 })
 
@@ -172,7 +165,7 @@ describe("canvas tools", () => {
 
   it("offers the picture actions on the selected picture only", () => {
     const html = canvas([image.id])
-    for (const label of ["Görseli yenile", "Görseli kaldır", "Kırp: Doldur", "Yakınlaştır", "Odak noktası", "Placeholder kullan"]) {
+    for (const label of ["Görseli yenile", "Görseli kaldır", "Kırp: Doldur", "Yakınlaştır", "Odak noktası"]) {
       expect(html).toContain(label)
     }
     expect(canvas([title.id])).not.toContain("Görsel araçları")

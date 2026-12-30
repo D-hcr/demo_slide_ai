@@ -44,6 +44,7 @@ export default function ChatWorkspace({
   header,
   inputPlaceholder,
   offerDeck = true,
+  panel,
 }: {
   centered: boolean;
   deckId: string | null;
@@ -65,17 +66,24 @@ export default function ChatWorkspace({
   inputPlaceholder?: string;
   /** Offers to build a deck from the uploaded documents. */
   offerDeck?: boolean;
+  /** Width and open state when the chat is one of the editor's columns. */
+  panel?: { open: boolean; width: number; onToggle: () => void };
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [ownCollapsed, setCollapsed] = useState(false);
+  const collapsed = panel && !centered ? !panel.open : ownCollapsed;
   const [progressStage, setProgressStage] = useState<"planner" | "composer" | "finalizing" | null>(null);
   const [rateLimitUntil, setRateLimitUntil] = useState(0);
   const [rateLimitRemaining, setRateLimitRemaining] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   const knowledge = useKnowledge(deckId);
   const [dragging, setDragging] = useState(false);
-  const addFiles = (files: File[]) => { void knowledge.upload(files, ensureDeckId); };
+  // "Bu görseli ekle" means the picture attached here last.
+  const attachedImageRef = useRef<string | null>(null);
+  const addFiles = (files: File[]) => {
+    void knowledge.upload(files, ensureDeckId, (image) => { attachedImageRef.current = image.id; });
+  };
   const refreshFiles = knowledge.refresh;
   useEffect(() => {
     if (filesRevision) refreshFiles();
@@ -197,6 +205,7 @@ export default function ChatWorkspace({
           // Unsaved client IDs never reach the server: beforeSend has persisted them.
           ...(activeSlideId && !activeSlideId.startsWith("client-new-") ? { activeSlideId } : {}),
           ...(knowledge.hasDocuments ? { sourceMode: knowledge.mode } : {}),
+          ...(attachedImageRef.current ? { imageId: attachedImageRef.current } : {}),
         }),
         signal: controller.signal,
       });
@@ -225,6 +234,10 @@ export default function ChatWorkspace({
 
       // ✅ bu deck için chat zaten yüklü sayılır
       lastLoadedChatDeckIdRef.current = idToUse;
+      // The attached picture has been placed; a later "görseli değiştir" is a new wish.
+      if (typeof data?.focusSlideId === "string" && /görsel|resim|resm|fotoğraf|image/i.test(text)) attachedImageRef.current = null;
+      // A command may have taken pictures out of the documents.
+      knowledge.refresh();
     } catch (error: unknown) {
       if (error instanceof DOMException && error.name === "AbortError") {
         setMessages((m) => m.filter((x) => x.role !== "system"));
@@ -273,15 +286,16 @@ export default function ChatWorkspace({
         addFiles(Array.from(event.dataTransfer.files));
       }}
       className={`relative flex min-h-0 flex-col bg-surface text-ink ${
-        centered ? "flex-1 items-center" : collapsed ? "w-12 shrink-0 border-r border-line" : "w-80 shrink-0 border-r border-line"
+        centered ? "flex-1 items-center" : collapsed ? "w-12 shrink-0 border-r border-line max-md:w-full max-md:border-b" : "w-80 shrink-0 border-r border-line max-md:max-h-[60vh] max-md:!w-full max-md:border-b"
       }`}
+      style={panel && !centered && !collapsed ? { width: panel.width } : undefined}
     >
       {!centered ? (
         <button
           type="button"
           aria-label={collapsed ? "Sohbet panelini aç" : "Sohbet panelini daralt"}
           aria-expanded={!collapsed}
-          onClick={() => setCollapsed((value) => !value)}
+          onClick={() => panel ? panel.onToggle() : setCollapsed((value) => !value)}
           className="m-2 rounded-md border border-line px-2 py-1 text-sm text-muted hover:bg-subtle"
         >
           {collapsed ? "›" : "‹"}

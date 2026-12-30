@@ -5,11 +5,11 @@
  */
 import { extractDeckMeta } from "@/lib/presentation/meta"
 import { splitPrompt } from "@/lib/presentation/parsePrompt"
-import { uploadKind, uploadProblem, type KnowledgeFile, type KnowledgeKind } from "@/lib/knowledge/shared"
+import { PICTURE_NEEDS_PRESENTATION, uploadKind, uploadProblem, type KnowledgeFile, type KnowledgeKind } from "@/lib/knowledge/shared"
 import { LIMITS } from "@/server/validation/limits"
 import { readApiError } from "./clientError"
 import { buildGenerationRequest, requestPresentation, type GenerationRequest, type GenerationStage, type PresentationForm } from "./generation"
-import { deleteKnowledge, listKnowledge, preparePicture, uploadKnowledge } from "./knowledge"
+import { deleteKnowledge, listKnowledge, uploadKnowledge } from "./knowledge"
 
 export const DEFAULT_SOURCE_PROMPT = "Bu dokümana göre anlaşılır bir sunum oluştur."
 
@@ -38,18 +38,17 @@ async function fingerprintOf(file: File) {
 export async function selectFiles(current: SelectedFile[], incoming: File[]) {
   const files = [...current]
   const problems: string[] = []
-  for (const original of incoming) {
-    const file = await preparePicture(original)
+  for (const file of incoming) {
     const kind = uploadKind(file.name)
-    const problem = uploadProblem(file)
-      ?? (kind === "image" && file.type && !file.type.startsWith("image/") ? "Dosyanın içeriği uzantısıyla uyuşmuyor." : null)
+    // A picture belongs to a slide; there is none before the presentation exists.
+    const problem = kind === "image" ? PICTURE_NEEDS_PRESENTATION : uploadProblem(file)
     if (problem || !kind) {
-      problems.push(`${original.name}: ${problem}`)
+      problems.push(`${file.name}: ${problem}`)
       continue
     }
     const fingerprint = await fingerprintOf(file)
     if (files.some((item) => item.fingerprint === fingerprint)) {
-      problems.push(`${original.name}: bu dosya zaten eklendi.`)
+      problems.push(`${file.name}: bu dosya zaten eklendi.`)
       continue
     }
     files.push({ key: crypto.randomUUID(), file, kind, fingerprint, status: "selected", progress: 0 })

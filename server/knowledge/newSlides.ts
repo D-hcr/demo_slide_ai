@@ -152,7 +152,7 @@ export async function composeNewSlides(args: {
         problemsOfSlide.push("is unrelated to the slides around it")
       }
       if (problemsOfSlide.length) found.push(...problemsOfSlide)
-      else accepted.push({ ...slide, bullets: usableBullets(slide.bullets, slide.sources, earlier, turkish) })
+      else accepted.push({ ...slide, bullets: usableBullets(slide.bullets, slide.sources, earlier, turkish, slide.title) })
     }
     return { accepted, problems: [...new Set(found)] }
   }

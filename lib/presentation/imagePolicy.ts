@@ -9,7 +9,8 @@ import type { PresentationElement, Slide } from "@/types/slide"
 
 const PICTURE = "(?:görsel|resim|resm|fotoğraf|şekil|grafik)[a-zçğıöşü]*"
 const NO_GENERATION = new RegExp(
-  `(?:(?<![a-zçğıöşü])(?:a[iı]|yapay zek[aâ])(?:\\s+(?:ile|yardımıyla))?\\s+)?(?:(?:yeni|ek)\\s+)?(?<![a-zçğıöşü])(?:${PICTURE}\\s+)?`
+  `(?:(?<![a-zçğıöşü])(?:yeni|ek)\\s+)?`
+  + `(?:(?<![a-zçğıöşü])(?:a[iı]|yapay zek[aâ])(?:\\s+(?:ile|yardımıyla))?\\s+)?(?:(?:yeni|ek)\\s+)?(?<![a-zçğıöşü])(?:${PICTURE}\\s+)?`
   + `(?:(?<![a-zçğıöşü])${PICTURE})\\s+(?:üretme(?:yin|sin|den)?|oluşturma(?:yın|sın|dan)?)(?![a-zçğıöşü])`,
   "g",
 )

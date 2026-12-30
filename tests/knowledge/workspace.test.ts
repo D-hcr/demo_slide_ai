@@ -75,6 +75,11 @@ const config = {
   maxRetries: 0, retryDelayMs: 0, maxOutputTokens: 4_096, maxResponseBytes: 200_000,
 }
 
+/** Pictures are only accepted once a presentation has slides. */
+const generated = (documentId: string) => database.db.update(schema.documents)
+  .set({ content: [canonicalizeSlide({ id: "s0", title: "Kapak", bullets: [], imagePrompt: "" })] })
+  .where(eq(schema.documents.id, documentId))
+
 function model(reply: unknown) {
   const calls: Parameters<AiProvider["complete"]>[0][] = []
   const provider: AiProvider = { complete: async (request) => { calls.push(request); return JSON.stringify(reply) } }
@@ -325,6 +330,7 @@ describe("grounded chat", () => {
   it("only calls a vision model for an explicit request and explains missing settings", async () => {
     const result = await ask("Bu görseli analiz et", model({}).ai, { vision: undefined })
     expect(result.assistantText).toContain("görsel")
+    await generated(FIRST)
     await upload(FIRST, "foto.png", png(), "image/png")
     const describe_ = vi.fn(async () => "Bir panel görünüyor.")
     const seen = await ask("Bu görseli analiz et", model({}).ai, { vision: () => ({ describe: describe_ }) })
@@ -335,6 +341,7 @@ describe("grounded chat", () => {
 
 describe("pictures and exports", () => {
   async function deckWithPicture() {
+    await generated(FIRST)
     const { file } = await (await upload(FIRST, "foto.png", png(), "image/png")).json()
     const slide = canonicalizeSlide({
       id: "s1", title: "Görselli", bullets: ["a"], imagePrompt: "", imageUrl: file.url, layout: "text-image",

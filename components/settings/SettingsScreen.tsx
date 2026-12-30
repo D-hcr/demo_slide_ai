@@ -5,11 +5,13 @@ import ThemeSwitcher from "@/components/theme/ThemeSwitcher"
 import ThemeStudio from "@/components/settings/ThemeStudio"
 import PdfWorkerBadge from "@/components/export/PdfWorkerBadge"
 import { PDF_WORKER_HELP, usePdfWorkerStatus } from "@/components/export/usePdfWorkerStatus"
-import { useInspectorPreference } from "@/components/slides/useInspectorPreference"
+import { setPanelOpen, usePanelLayout } from "@/components/editor/panelStore"
+import { useSession } from "next-auth/react"
 
 export default function SettingsScreen() {
   const { status, check } = usePdfWorkerStatus()
-  const { open, setOpen } = useInspectorPreference()
+  const userId = useSession().data?.user?.id ?? ""
+  const open = usePanelLayout(userId).panels.inspector.open
   const hydrated = useSyncExternalStore(() => () => {}, () => true, () => false)
 
   return (
@@ -28,7 +30,7 @@ export default function SettingsScreen() {
         <section className="ui-card p-6">
           <h2 className="text-sm font-semibold text-ink">Editör</h2>
           <label className="mt-3 flex items-center gap-3 text-sm text-ink-2">
-            <input type="checkbox" className="h-4 w-4 accent-(--app-accent)" checked={hydrated && open} onChange={(event) => setOpen(event.target.checked)} />
+            <input type="checkbox" className="h-4 w-4 accent-(--app-accent)" checked={hydrated && open} onChange={(event) => setPanelOpen(userId, "inspector", event.target.checked)} />
             Inspector panelini açık başlat
           </label>
           <p className="mt-2 text-xs text-muted">Başlık ve maddeleri inspector olmadan, slayt üzerinde çift tıklayarak düzenleyebilirsiniz.</p>
