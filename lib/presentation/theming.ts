@@ -1,5 +1,7 @@
+import { normalizeImagePrompt } from "@/lib/image/normalization"
 import type { PresentationElement, Slide, SlideTheme } from "@/types/slide"
 import { PRESENTATION_HEIGHT, PRESENTATION_WIDTH } from "@/lib/presentation/canonical"
+import { lineCount, overlaps } from "@/lib/presentation/pictureLayout"
 
 /**
  * The single place where a theme is applied to a slide. The editor canvas, the
@@ -81,47 +83,63 @@ function roleOf(element: PresentationElement, slide: Slide, titleId: string | un
 /** Where a collapsed picture leaves its retry strip: below the content, never on top of it. */
 const STATUS_STRIP = { x: 0.45, y: 0.9, width: 0.5, height: 0.085 }
 
-/** Hands the area of unavailable side pictures to the text or cards that sat beside them. */
+/** A picture that is not there and will not arrive: no address and nothing to generate from. */
+const hasNoPicture = (element: PresentationElement) => element.type === "image" && !element.imageUrl
+  && Boolean(element.imageFallback || normalizeImagePrompt(element.imagePrompt ?? "").length < 3)
+
+/** The elements stretched along one axis over their own span and the picture's. */
+function grow(elements: PresentationElement[], image: PresentationElement, at: "x" | "y", size: "width" | "height") {
+  const changes = new Map<string, PresentationElement>()
+  if (!elements.length) return changes
+  const start = Math.min(...elements.map((element) => element[at]))
+  const end = Math.max(...elements.map((element) => element[at] + element[size]))
+  const from = Math.min(start, image[at])
+  const scale = (Math.max(end, image[at] + image[size]) - from) / (end - start)
+  for (const element of elements) changes.set(element.id, { ...element, [at]: from + (element[at] - start) * scale, [size]: element[size] * scale })
+  return changes
+}
+
+/**
+ * Hands the area of unavailable side pictures to the text or cards that sat beside
+ * them, so a slide without its picture is a text slide and never an empty box.
+ */
 function reclaimImageSpace(elements: PresentationElement[], unavailable: ReadonlySet<string> | undefined) {
   const collapsed = new Set<string>()
+  const missing = (element: PresentationElement) => hasNoPicture(element) || (element.type === "image" && Boolean(unavailable?.has(element.id)))
   let next = elements
+  // A cover without its picture also loses the darkening that was laid over it.
+  if (elements.some((element) => isFullCanvas(element) && missing(element))
+    && !elements.some((element) => element.type === "image" && isFullCanvas(element) && !missing(element))) {
+    next = next.filter((element) => !(element.type === "shape" && isFullCanvas(element)))
+  }
   for (const image of elements) {
-    if (image.type !== "image" || isFullCanvas(image) || !unavailable?.has(image.id)) continue
-    const beside = next.filter((element) => element.type !== "image"
-      && !isFullCanvas(element)
-      && element.y < image.y + image.height && element.y + element.height > image.y
-      && (element.x + element.width <= image.x + 0.01 || element.x >= image.x + image.width - 0.01))
+    if (image.type !== "image" || !missing(image)) continue
+    if (isFullCanvas(image)) {
+      collapsed.add(image.id)
+      next = next.map((element) => element.id === image.id ? { ...element, ...STATUS_STRIP, zIndex: 90 } : element)
+      continue
+    }
     collapsed.add(image.id)
-    const left = Math.min(...beside.map((element) => element.x))
-    const right = Math.max(...beside.map((element) => element.x + element.width))
-    const newLeft = Math.min(left, image.x)
-    const scale = (Math.max(right, image.x + image.width) - newLeft) / (right - left)
-    const moved = new Set(beside.map((element) => element.id))
+    const content = next.filter((element) => element.type !== "image" && !isFullCanvas(element))
+    const beside = content.filter((element) =>
+      element.y < image.y + image.height && element.y + element.height > image.y
+      && (element.x + element.width <= image.x + 0.01 || element.x >= image.x + image.width - 0.01))
+    // A picture above or below the text frees height instead of width.
+    const stacked = beside.length ? [] : content.filter((element) => element.y >= 0.24
+      && element.x < image.x + image.width && element.x + element.width > image.x
+      && (element.y + element.height <= image.y + 0.01 || element.y >= image.y + image.height - 0.01))
+    const widened = grow(beside, image, "x", "width")
+    const changes = widened.size ? widened : grow(stacked, image, "y", "height")
+    // The room is not free when another picture stands in it.
+    const taken = elements.some((other) => other !== image && other.type === "image" && !missing(other) && !isFullCanvas(other)
+      && [...changes.values()].some((box) => overlaps(box, other)))
     next = next.map((element) => {
-      if (element.id === image.id) return { ...element, ...STATUS_STRIP }
-      if (!moved.has(element.id)) return element
-      return { ...element, x: newLeft + (element.x - left) * scale, width: element.width * scale }
+      if (element.id === image.id) return { ...element, ...STATUS_STRIP, zIndex: 90 }
+      const change = taken ? undefined : changes.get(element.id)
+      return change ?? element
     })
   }
   return { elements: next, collapsed }
-}
-
-/** Greedy word wrap with an average glyph width; returns the number of lines. */
-function lineCount(text: string, charactersPerLine: number) {
-  return text.split("\n").reduce((total, paragraph) => {
-    let lines = 1
-    let used = 0
-    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
-      const next = used ? used + 1 + word.length : word.length
-      if (next <= charactersPerLine) used = next
-      else {
-        if (used) lines += 1
-        lines += Math.max(0, Math.ceil(word.length / charactersPerLine) - 1)
-        used = word.length % charactersPerLine || word.length
-      }
-    }
-    return total + lines
-  }, 0)
 }
 
 export function fitFontSize(args: {
@@ -218,6 +236,8 @@ export function resolveSlideVisuals(
     if (role === "image") {
       if (collapsed.has(element.id)) return { ...base, collapsed: true, radius: 0, border: undefined }
       if (isFullCanvas(element)) return { ...base, radius: 0 }
+      // A picture still on its way is not framed: a frame around nothing reads as an empty box.
+      if (!element.imageUrl) return { ...base, border: undefined, shadow: undefined }
       const treatment = tokens.imageTreatment
       return {
         ...base,
@@ -280,25 +300,34 @@ export function resolveSlideVisuals(
       : heading ? tokens.headingFont : tokens.bodyFont
     // A title keeps to two lines unless the user typed more.
     const maxLines = heading && !locked ? Math.max(2, (element.text ?? "").split("\n").length) : undefined
+    const fit = (height: number) => fitFontSize({
+      texts: contents,
+      width: element.width * PRESENTATION_WIDTH - padding * 2 - indent,
+      height: element.height * PRESENTATION_HEIGHT - padding * 2,
+      target,
+      minimum,
+      lineHeight: height,
+      itemGap,
+      maxLines,
+      glyphWidth: (heading ? 0.56 : 0.53) + letterSpacing,
+    })
+    let spacing = lineHeight
+    let fontSize = fit(spacing)
+    const tight = 1.15
+    if (!heading && fontSize === minimum && spacing > tight
+      && textHeight({ ...base, lineHeight: spacing, itemGap }, fontSize) > element.height * PRESENTATION_HEIGHT) {
+      spacing = tight
+      fontSize = fit(spacing)
+    }
     return {
       ...base,
       fontFamily,
       fontWeight: heading && (element.fontWeight ?? 800) === 800 ? tokens.headingWeight : element.fontWeight ?? 500,
-      lineHeight,
+      lineHeight: spacing,
       itemGap,
       maxLines,
       minFontSize: minimum,
-      fontSize: fitFontSize({
-        texts: contents,
-        width: element.width * PRESENTATION_WIDTH - padding * 2 - indent,
-        height: element.height * PRESENTATION_HEIGHT - padding * 2,
-        target,
-        minimum,
-        lineHeight,
-        itemGap,
-        maxLines,
-        glyphWidth: (heading ? 0.56 : 0.53) + letterSpacing,
-      }),
+      fontSize,
       color: customColor ? element.color : themeColor,
       letterSpacing: letterSpacing || undefined,
       bulletColor: onOverlay ? tokens.accentSecondary : tokens.accent,

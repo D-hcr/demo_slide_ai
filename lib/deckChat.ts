@@ -24,7 +24,7 @@ import { deckUsesGeneratedImages, imagePolicy, needsGeneratedImage, withoutPendi
 import { canonicalizeSlide, setSlideTitle, synchronizeSlideElements } from "@/lib/presentation/canonical"
 import { deletedSlides, type TrashEntry } from "@/lib/artifacts/slidesArtifact"
 import { normalizeImagePrompt } from "@/lib/image/normalization"
-import { addTextBox, removeSlideImage, restoreSlideImageArea } from "@/lib/presentation/slideEdits"
+import { addTextBox, changeSlideLayout, removeSlideImage, restoreSlideImageArea } from "@/lib/presentation/slideEdits"
 import { deckThemeLabel } from "@/lib/theme/customTheme"
 
 type RunArgs = {
@@ -390,7 +390,7 @@ async function executeIntent(
   if (intent.type === "set_layout") {
     if (target.layout === intent.layout) return unchanged(`${label} zaten bu düzende.`)
     const imageUrl = target.imageUrl ?? target.elements?.find((element) => element.type === "image")?.imageUrl
-    const updated = canonicalizeSlide({ ...target, imageUrl, layout: intent.layout, elements: undefined }, idFactory)
+    const updated = changeSlideLayout({ ...target, imageUrl }, intent.layout, idFactory)
     return {
       assistantText: report({ action: "Slayt düzeni değiştirildi", target: label, before: target.layout ?? "text-image", after: intent.layout, count }),
       updatedDeck: replaceSlide(deck, updated),
@@ -440,6 +440,10 @@ async function executeIntent(
       updatedDeck: replaceSlide(deck, updated),
       focusSlideId: target.id,
     }
+  }
+
+  if (intent.type === "attach_slide_image") {
+    return unchanged("Eklenecek bir görsel bulamadım. Görseli sohbete veya Inspector’daki “Görsel yükle” ile ekleyin; doküman yükleme etkin değilse önce veritabanı migration’ı uygulanmalı.")
   }
 
   if (intent.type === "remove_slide_image") {

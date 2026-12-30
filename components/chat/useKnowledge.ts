@@ -36,7 +36,7 @@ export function useKnowledge(deckId: string | null) {
     return () => clearTimeout(timer)
   }, [processing, loaded, refresh])
 
-  async function upload(files: File[], ensureDeckId: () => Promise<string>) {
+  async function upload(files: File[], ensureDeckId: () => Promise<string>, onImage?: (file: KnowledgeFile) => void) {
     setError("")
     for (const original of files) {
       const key = crypto.randomUUID()
@@ -47,7 +47,8 @@ export function useKnowledge(deckId: string | null) {
         const file = await preparePicture(original)
         const problem = uploadProblem(file)
         if (problem) throw new Error(problem)
-        await uploadKnowledge(await ensureDeckId(), file, (progress) => update({ progress }))
+        const saved = await uploadKnowledge(await ensureDeckId(), file, (progress) => update({ progress }))
+        if (saved.kind === "image") onImage?.(saved)
         setUploads((list) => list.filter((item) => item.key !== key))
         refresh()
       } catch (reason) {

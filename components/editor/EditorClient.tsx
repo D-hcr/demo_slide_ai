@@ -2,12 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
+import { useSession } from "next-auth/react"
 import type { SlideDeck, SlideDeckResponse } from "@/types/slide"
 import { customThemeSchema, deckMetaSchema, slideSchema, themeNameSchema } from "@/server/validation/schemas"
 
 import ChatWorkspace from "@/components/chat/ChatWorkspace"
 import SlideWorkspace from "@/components/slides/SlideWorkspace"
 import ModeSwitch from "@/components/layout/ModeSwitch"
+import PanelHandle from "./PanelHandle"
+import { requestPanel, setPanelContainer, setPanelOpen, usePanelLayout } from "./panelStore"
 import { usePresentations } from "@/components/layout/presentations-context"
 import { readApiError } from "@/lib/api/clientError"
 
@@ -62,8 +65,25 @@ function normalizeDeck(raw: SlideDeckResponse): SlideDeck | null {
 /** The editor for one existing presentation. New ones are made on the main screen, never here. */
 export default function EditorClient({ docId, initialInspector }: { docId: string; initialInspector?: boolean }) {
   const { refreshPresentations, activeDeckRef } = usePresentations()
+  const { data: session } = useSession()
+  const userId = session?.user?.id ?? ""
+  const layout = usePanelLayout(userId)
   // What the address asked for, until the user toggles the column themselves.
-  const [inspectorRequest, setInspectorRequest] = useState(initialInspector)
+  useEffect(() => {
+    requestPanel("inspector", initialInspector)
+    return () => requestPanel("inspector", undefined)
+  }, [initialInspector])
+  // The columns share the width the editor has beside the application menu.
+  const [root, setRoot] = useState<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!root) return
+    const observer = new ResizeObserver(() => setPanelContainer(root.clientWidth))
+    observer.observe(root)
+    return () => {
+      observer.disconnect()
+      setPanelContainer(0)
+    }
+  }, [root])
 
   const [deck, setDeck] = useState<SlideDeck | null>(null)
   const [deckVersion, setDeckVersion] = useState<number>(1)
@@ -153,8 +173,13 @@ export default function EditorClient({ docId, initialInspector }: { docId: strin
   }
 
   return (
-    <div className="flex h-full min-h-0 w-full">
+    <div ref={setRoot} className={`flex h-full min-h-0 w-full ${hasSlides ? "max-md:flex-col max-md:overflow-y-auto" : ""}`}>
       <ChatWorkspace
+        panel={{
+          open: layout.panels.chat.open,
+          width: layout.panels.chat.width,
+          onToggle: () => setPanelOpen(userId, "chat", !layout.panels.chat.open),
+        }}
         centered={!hasSlides}
         deckId={docId}
         ensureDeckId={async () => docId}
@@ -171,8 +196,10 @@ export default function EditorClient({ docId, initialInspector }: { docId: strin
         }}
       />
 
+      {hasSlides && layout.resizable && layout.panels.chat.open ? <PanelHandle userId={userId} id="chat" width={layout.panels.chat.width} /> : null}
+
       {hasSlides ? (
-        <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div className="min-h-0 min-w-0 flex-1 overflow-hidden max-md:min-h-[100dvh] max-md:flex-none">
           <SlideWorkspace
             key={`${docId}:${deckVersion}`}
             deck={deck}
@@ -185,8 +212,7 @@ export default function EditorClient({ docId, initialInspector }: { docId: strin
             registerImageInsert={registerImageInsert}
             onPictureUploaded={() => setFilesRevision((value) => value + 1)}
             locked={chatBusy}
-            inspectorRequest={inspectorRequest}
-            onInspectorToggled={() => setInspectorRequest(undefined)}
+            userId={userId}
           />
         </div>
       ) : null}

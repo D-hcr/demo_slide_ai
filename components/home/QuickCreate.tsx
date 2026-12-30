@@ -24,7 +24,8 @@ import {
   type QuickStage,
   type SelectedFile,
 } from "@/lib/api/quickCreate"
-import { UPLOAD_ACCEPT } from "@/lib/knowledge/shared"
+import { DOCUMENT_ACCEPT, PICTURE_NEEDS_PRESENTATION } from "@/lib/knowledge/shared"
+import { asksToAttachThisPicture } from "@/server/ai/commandRouter"
 import { customThemeIdFrom, themeChoices } from "@/lib/theme/themeChoices"
 import { QUICK_PROMPTS } from "@/lib/ui/quickPrompts"
 import { LIMITS } from "@/server/validation/limits"
@@ -109,6 +110,11 @@ export default function QuickCreate({ initialTheme = "", initialTopic = "" }: { 
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (!ready || abortRef.current) return
+    // "Bu görseli … ekle" cannot be carried out before there is a slide to hold it.
+    if (asksToAttachThisPicture(prompt)) {
+      setError(PICTURE_NEEDS_PRESENTATION)
+      return
+    }
     // A theme from the address bar that no longer exists falls back to "automatic".
     const missingTheme = !themesLoading && customThemeIdFrom(options.themeName) !== null
       && !customThemes.some((theme) => theme.id === customThemeIdFrom(options.themeName))
@@ -266,7 +272,7 @@ export default function QuickCreate({ initialTheme = "", initialTopic = "" }: { 
                 ref={inputRef}
                 type="file"
                 multiple
-                accept={UPLOAD_ACCEPT}
+                accept={DOCUMENT_ACCEPT}
                 className="hidden"
                 onChange={(event) => {
                   const picked = Array.from(event.target.files ?? [])
@@ -277,7 +283,7 @@ export default function QuickCreate({ initialTheme = "", initialTopic = "" }: { 
               <button type="button" className="ui-btn ui-lg" onClick={() => inputRef.current?.click()}>
                 <span aria-hidden="true">📎</span> Dosya ekle
               </button>
-              <span className="hidden text-xs text-muted sm:inline">veya buraya sürükleyip bırakın · PDF, DOCX, PPTX, TXT, MD, görsel</span>
+              <span className="hidden text-xs text-muted sm:inline">veya buraya sürükleyip bırakın · PDF, DOCX, PPTX, TXT, MD</span>
               <span className="ml-auto flex items-center gap-2">
                 {mode}
                 <button type="submit" className="ui-btn-primary ui-lg" disabled={!ready}>

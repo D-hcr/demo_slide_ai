@@ -20,7 +20,7 @@ const THEMES: Array<{ value: AppThemePreference; label: string; icon: string }> 
   { value: "system", label: "Sistem", icon: "◐" },
 ]
 
-export default function ProfileMenu({ user, defaultOpen = false }: { user: Session["user"]; defaultOpen?: boolean }) {
+export default function ProfileMenu({ user, defaultOpen = false, compact = false }: { user: Session["user"]; defaultOpen?: boolean; compact?: boolean }) {
   const pathname = usePathname()
   const { preference, setPreference } = useAppTheme()
   const [open, setOpen] = useState(defaultOpen)
@@ -80,11 +80,12 @@ export default function ProfileMenu({ user, defaultOpen = false }: { user: Sessi
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Profil menüsü"
+        title={compact ? "Profil" : undefined}
         onClick={() => (open ? close(false) : show())}
-        className={`ui-menu-item justify-center md:justify-start ${open ? "!bg-subtle" : ""}`}
+        className={`ui-menu-item justify-center ${compact ? "!px-0" : "md:justify-start"} ${open ? "!bg-subtle" : ""}`}
       >
-        <UserProfile name={user?.name} email={user?.email} image={user?.image} />
-        <span aria-hidden="true" className="hidden text-muted md:inline">⋯</span>
+        <UserProfile name={user?.name} email={user?.email} image={user?.image} compact={compact} />
+        {compact ? null : <span aria-hidden="true" className="hidden text-muted md:inline">⋯</span>}
       </button>
 
       {open ? (

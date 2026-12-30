@@ -1,6 +1,7 @@
 /** Every query names the owner; presentation-scoped ones name the presentation too. */
 import { and, asc, desc, eq, inArray, lt, sql } from "drizzle-orm"
 import { db, schema } from "@/db"
+import { extractSlidesStateFromDoc } from "@/lib/artifacts/slidesArtifact"
 import { THEME_LIBRARY_TYPE } from "@/server/theme/library"
 import { assetUrl, type KnowledgeFile, type KnowledgeKind, type KnowledgeStatus } from "@/lib/knowledge/shared"
 import { KNOWLEDGE_LIMITS } from "./limits"
@@ -29,6 +30,16 @@ export async function ownsPresentation({ userId, documentId }: Scope) {
     .where(and(eq(schema.documents.id, documentId), eq(schema.documents.userId, userId)))
     .limit(1)
   return Boolean(row) && row.artifactType !== THEME_LIBRARY_TYPE
+}
+
+/** Whether the presentation has been generated; a draft has no slides yet. */
+export async function hasSlides({ userId, documentId }: Scope) {
+  const [row] = await db
+    .select({ id: schema.documents.id, title: schema.documents.title, content: schema.documents.content, themeName: schema.documents.themeName })
+    .from(schema.documents)
+    .where(and(eq(schema.documents.id, documentId), eq(schema.documents.userId, userId)))
+    .limit(1)
+  return Boolean(row) && extractSlidesStateFromDoc(row).state.deck.slides.length > 0
 }
 
 export type FileRecord = typeof files.$inferSelect

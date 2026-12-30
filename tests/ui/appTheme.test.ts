@@ -2,11 +2,8 @@ import { readFile } from "node:fs/promises"
 import { describe, expect, it } from "vitest"
 import { APP_THEME_KEY, appThemeInitScript, parseAppThemePreference, resolveAppTheme } from "../../lib/ui/appTheme"
 import {
-  INSPECTOR_OPEN_KEY,
   LAST_EXPORT_KEY,
   parseLastExport,
-  readInspectorOpen,
-  writeInspectorOpen,
   writeLastExport,
 } from "../../lib/ui/preferences"
 
@@ -57,14 +54,6 @@ describe("application theme", () => {
 })
 
 describe("browser preferences", () => {
-  it("keeps the inspector closed until it is opened, then remembers it", () => {
-    const storage = memory()
-    expect(readInspectorOpen(storage)).toBe(false)
-    writeInspectorOpen(storage, true)
-    expect(storage.getItem(INSPECTOR_OPEN_KEY)).toBe("true")
-    expect(readInspectorOpen(storage)).toBe(true)
-  })
-
   it("round-trips the last export and ignores broken values", () => {
     const storage = memory()
     const record = { deckId: "d1", title: "Sunum", format: "pdf", at: "2026-12-25T10:00:00.000Z" } as const

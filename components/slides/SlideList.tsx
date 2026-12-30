@@ -17,6 +17,8 @@ interface Props {
   /** Adds a slide at a gap; left out while the deck cannot take one. */
   onInsert?: (position: InsertPosition) => void
   theme: SlideTheme
+  width?: number
+  onClose?: () => void
 }
 
 /** The gap under a thumbnail. Positions are the numbers the thumbnails show. */
@@ -101,7 +103,7 @@ function SortableSlideItem({
   )
 }
 
-export function SlideList({ slides, activeId, onSelect, onReorder, onInsert, theme }: Props) {
+export function SlideList({ slides, activeId, onSelect, onReorder, onInsert, theme, width, onClose }: Props) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
 
   function handleDragEnd(event: DragEndEvent) {
@@ -117,8 +119,11 @@ export function SlideList({ slides, activeId, onSelect, onReorder, onInsert, the
   }
 
   return (
-    <aside aria-label="Slayt küçük resimleri" className="min-h-0 w-[190px] shrink-0 overflow-y-auto border-r border-line bg-subtle">
-      <div className="px-3 pb-2 pt-3 text-xs font-semibold uppercase tracking-[0.14em] text-muted">Slaytlar</div>
+    <aside aria-label="Slayt küçük resimleri" className="min-h-0 w-[190px] shrink-0 overflow-y-auto border-r border-line bg-subtle max-md:max-h-56 max-md:!w-full max-md:border-b" style={width ? { width } : undefined}>
+      <div className="flex items-center justify-between gap-2 px-3 pb-2 pt-3">
+        <span className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">Slaytlar</span>
+        {onClose ? <button type="button" className="ui-btn !px-1.5 !py-0.5" aria-label="Slaytlar panelini kapat" onClick={onClose}>✕</button> : null}
+      </div>
 
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={slides.map((s) => s.id)} strategy={verticalListSortingStrategy}>

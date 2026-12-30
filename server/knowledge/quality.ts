@@ -49,8 +49,8 @@ export function isConnected(slide: SlideText, around: Array<SlideText | undefine
 }
 
 /** Bullets worth keeping: meaningful, new to the deck and supported by the sources. */
-export function usableBullets(bullets: string[], sources: StoredChunk[], earlier: SlideText[], turkish: boolean) {
-  const seen = earlier.flatMap((item) => item.bullets)
+export function usableBullets(bullets: string[], sources: StoredChunk[], earlier: SlideText[], turkish: boolean, title = "") {
+  const seen = [title, ...earlier.flatMap((item) => item.bullets)].filter(Boolean)
   const kept: string[] = []
   for (const bullet of bullets) {
     if (kept.length >= MAXIMUM_BULLETS) break
@@ -66,7 +66,7 @@ export function usableBullets(bullets: string[], sources: StoredChunk[], earlier
 /** What is wrong with one new slide, in words the model can act on. */
 export function slideProblems(slide: SlideText & { example?: string }, sources: StoredChunk[], earlier: SlideText[], turkish: boolean) {
   const found: string[] = []
-  const bullets = usableBullets(slide.bullets, sources, earlier, turkish)
+  const bullets = usableBullets(slide.bullets, sources, earlier, turkish, slide.title)
   if (!sources.length) found.push("names no source")
   if (bullets.length < MINIMUM_BULLETS) {
     found.push("needs 3 to 5 bullets that are specific, supported by the sources and not said on another slide")

@@ -5,6 +5,7 @@ import type {
   SlideDeck,
   SlideLayout,
 } from "@/types/slide"
+import { stripCitations } from "@/lib/knowledge/shared"
 
 export const PRESENTATION_WIDTH = 1280
 export const PRESENTATION_HEIGHT = 720
@@ -239,7 +240,28 @@ export function buildDefaultElements(slide: Slide, idFactory?: IdFactory): Prese
   return elements
 }
 
-export function canonicalizeSlide(slide: Slide, idFactory?: IdFactory): Slide {
+/** A slide written from files shows its sources beside it, never inside its text. */
+function withoutSourceMarkers(slide: Slide): Slide {
+  if (!slide.sources?.length) return slide
+  const names = slide.sources.map((source) => source.sourceFileName)
+  const clean = (value: string) => stripCitations(value, names)
+  return {
+    ...slide,
+    title: clean(slide.title) || slide.title,
+    ...(slide.subtitle ? { subtitle: clean(slide.subtitle) } : {}),
+    bullets: (slide.bullets ?? []).map(clean),
+    ...(slide.elements ? {
+      elements: slide.elements.map((element) => ({
+        ...element,
+        ...(element.text ? { text: clean(element.text) } : {}),
+        ...(element.items ? { items: element.items.map(clean).filter(Boolean) } : {}),
+      })),
+    } : {}),
+  }
+}
+
+export function canonicalizeSlide(input: Slide, idFactory?: IdFactory): Slide {
+  const slide = withoutSourceMarkers(input)
   const layout = legacyLayout(slide.layout)
   const normalized: Slide = {
     ...slide,
@@ -307,6 +329,10 @@ export function synchronizeSlideElements(previous: Slide, updated: Slide): Slide
     })
   }
 
+  // Only the slide's own picture follows the slide fields; added ones are left alone.
+  const pictures = elements.filter((element) => element.type === "image")
+  const primaryPicture = (pictures.find((element) => !element.hidden) ?? pictures.find((element) => !element.imageUrl))?.id
+
   let listOffset = 0
   return canonicalizeSlide({
     ...updated,
@@ -319,13 +345,14 @@ export function synchronizeSlideElements(previous: Slide, updated: Slide): Slide
         return { ...element, items }
       }
       if (element.type === "image") {
-        if (!imageChanged) return element
+        if (!imageChanged || element.id !== primaryPicture) return element
         return {
           ...element,
           imagePrompt: updated.imagePrompt,
           imageFallback: false,
           hidden: false,
           imageUrl: updated.imageUrl,
+          imageSource: updated.imageUrl === element.imageUrl ? element.imageSource : undefined,
           altText: element.altText || updated.visualBrief || updated.title,
         }
       }

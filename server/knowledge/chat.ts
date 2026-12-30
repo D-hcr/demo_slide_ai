@@ -8,8 +8,9 @@ import { canonicalizeSlide, synchronizeSlideElements } from "@/lib/presentation/
 import { deckUsesGeneratedImages, imagePolicy, needsGeneratedImage, withoutPendingImages } from "@/lib/presentation/imagePolicy"
 import { insertionIndex, insertionMessage, insertSlides } from "@/lib/presentation/insertSlides"
 import { languageName, requestedSlideCount } from "@/lib/presentation/meta"
-import { assetIdFrom, type SourceMode } from "@/lib/knowledge/shared"
-import { classifyCommand, isConversationalOrNegated, type CommandIntent } from "@/server/ai/commandRouter"
+import { assetIdFrom, assetUrl, PICTURE_NEEDS_PRESENTATION, type SourceMode } from "@/lib/knowledge/shared"
+import { addSlidePicture, assetImageSource, imageSourceOf, movedPictures, replaceSlidePicture } from "@/lib/presentation/slideEdits"
+import { asksToAttachPicture, classifyCommand, isConversationalOrNegated, type CommandIntent } from "@/server/ai/commandRouter"
 import { AiError } from "@/server/ai/errors"
 import { LIMITS } from "@/server/validation/limits"
 import { slideDeckSchema, type Slide, type SlideDeck } from "@/server/validation/schemas"
@@ -39,6 +40,8 @@ export type WorkspaceArgs = DeckArgs & {
   sourceMode?: SourceMode
   embeddings?: () => EmbeddingProvider | null
   vision?: () => VisionProvider
+  /** The picture attached in the chat, when the message refers to one. */
+  imageId?: string
 }
 
 const say = (assistantText: string): Result => ({ assistantText, updatedDeck: null })
@@ -200,6 +203,13 @@ async function addGroundedSlides(
   }
 }
 
+/** The speaker notes name the passages the new text rests on. */
+function withSourceNotes(slide: Slide, chunks: repository.StoredChunk[]) {
+  const own = (slide.speakerNotes ?? slide.notes ?? "").split(/\n?Kaynaklar:\n/)[0]
+  const notes = [own, `Kaynaklar:\n${citationLines(chunks).join("\n")}`].filter(Boolean).join("\n").slice(0, LIMITS.speakerNotesCharacters)
+  return { speakerNotes: notes, notes }
+}
+
 async function rewriteGroundedSlide(args: WorkspaceArgs, deck: SlideDeck, slideId: string): Promise<Result> {
   const target = deck.slides.find((slide) => slide.id === slideId)
   if (!target) throw new AiError("AI_INVALID_COMMAND")
@@ -220,6 +230,7 @@ async function rewriteGroundedSlide(args: WorkspaceArgs, deck: SlideDeck, slideI
     bullets: entry.bullets.length ? entry.bullets : target.bullets,
     contentSource: "ai",
     sources: slideSources(entry.sources),
+    ...withSourceNotes(target, entry.sources),
   })
   return {
     assistantText: [
@@ -243,6 +254,74 @@ async function lookAtPicture(args: WorkspaceArgs, task: VisionTask): Promise<Res
   return say(task === "analyze"
     ? `${file.fileName} görselinin analizi:\n${description}`
     : `${file.fileName} için görsel prompt'u:\n${description}`)
+}
+
+/** A picture the user's words refer to: the attached one, or the only one there is. */
+function referredPicture(args: WorkspaceArgs, files: repository.FileRecord[]) {
+  const images = files.filter((file) => file.kind === "image" && file.status === "ready")
+  return args.imageId
+    ? images.find((file) => file.id === args.imageId)
+    : images.length === 1 ? images[0] : undefined
+}
+
+/**
+ * "5. slayta bu görseli ekle" and "7. slayttaki görseli değiştir". Returns null for
+ * every other message.
+ */
+function pictureCommand(args: WorkspaceArgs, files: repository.FileRecord[]): Result | null {
+  const parsed = slideDeckSchema.safeParse(args.deck)
+  if (!parsed.success || !parsed.data.slides.length) {
+    return asksToAttachPicture(args.userText) ? say(PICTURE_NEEDS_PRESENTATION) : null
+  }
+  const deck = parsed.data
+  const intent = classifyCommand(args.userText, deck, { activeSlideId: args.activeSlideId })
+  const replacing = intent.type === "regenerate_slide_image" && /(?:değiştir|replace)/i.test(args.userText)
+  if (intent.type !== "attach_slide_image" && !replacing) return null
+
+  const index = deck.slides.findIndex((slide) => slide.id === (intent as { slideId: string }).slideId)
+  const slide = deck.slides[index]
+  if (!slide) return null
+  const current = slide.elements?.find((element) => element.type === "image" && !element.hidden && element.imageUrl)
+  // "Change the picture" without a new one keeps drawing AI pictures, but never over the user's own.
+  if (replacing && !args.imageId && (!current || imageSourceOf(current) === "generated")) return null
+
+  const images = files.filter((file) => file.kind === "image" && file.status === "ready")
+  const file = replacing && !args.imageId ? undefined : referredPicture(args, files)
+  if (!file) {
+    return say(!images.length || replacing
+      ? "Sunumda hiçbir değişiklik yapmadım. Yeni görseli sohbete ekleyin, sonra aynı komutu tekrar yazın (ya da Inspector’daki “Görsel yükle”yi kullanın)."
+      : `Sunumda hiçbir değişiklik yapmadım: ${images.length} görsel var, hangisini kastettiğinizi anlayamadım. Görseli sohbete yeniden ekleyin ya da dosya listesinde “Slayta ekle”ye basın.`)
+  }
+
+  const url = assetUrl(file.id)
+  const number = index + 1
+  if (!replacing && slide.elements?.some((element) => !element.hidden && element.imageUrl === url)) {
+    return say(`“${file.fileName}” zaten ${number}. slaytta; sunum değişmedi.`)
+  }
+  const source = assetImageSource(file.fileName)
+  const idFactory = args.idFactory ?? (() => crypto.randomUUID())
+  const room = deck.slides.length < LIMITS.slideCount
+  const placed = replacing && current
+    ? { slide: replaceSlidePicture(slide, current.id, url, file.fileName, source), continuation: undefined }
+    : addSlidePicture(slide, url, file.fileName, idFactory(), source, room ? idFactory() : undefined)
+  const updated = placed?.slide
+  if (!updated) return say(`${number}. slayta daha fazla öğe eklenemiyor; sunum değişmedi.`)
+  // A free position is the person's choice; a chat command cannot make it for them.
+  if (placed && "overlapping" in placed && placed.overlapping) {
+    return say(`${number}. slaytta görseli üst üste bindirmeden koyacak yer yok; sunum değişmedi. Editörde dosya listesinden “Slayta ekle”ye basıp “Serbest konum” onayını verebilirsiniz.`)
+  }
+  const slides = deck.slides.map((item) => item.id === slide.id ? updated : item)
+  const split = placed.continuation
+    ? insertSlides(slides, { kind: "after", slideNumber: number }, [placed.continuation])
+    : null
+  const rearranged = movedPictures(slide, updated)
+  return {
+    assistantText: replacing && current
+      ? `${number}. slayttaki görseli “${file.fileName}” ile değiştirdim. Geri almak için “geri al” yazın.`
+      : `“${file.fileName}” görselini ${number}. slayta ekledim; mevcut görseller duruyor.${rearranged ? " Üst üste binmesinler diye yeniden dizildiler." : ""}${split ? ` Metin görselle birlikte sığmadığı için kalan maddeleri ${number + 1}. slayta taşıdım.` : ""}`,
+    updatedDeck: { ...deck, slides: split?.slides ?? slides },
+    focusSlideId: slide.id,
+  }
 }
 
 async function answer(args: WorkspaceArgs): Promise<Result> {
@@ -326,6 +405,8 @@ export async function runWorkspaceCommand(args: WorkspaceArgs): Promise<Result> 
       throw error
     }
     if (task) return await lookAtPicture(args, task)
+    const picture = pictureCommand(args, files)
+    if (picture) return picture
 
     const documents = files.map((file) => repository.toKnowledgeFile(file)).filter((file) => file.kind === "document")
     const state = {

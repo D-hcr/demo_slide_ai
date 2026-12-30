@@ -6,7 +6,7 @@ export type PdfWorkerStatus = "checking" | "ready" | "unavailable"
 
 export const PDF_WORKER_LABELS: Record<PdfWorkerStatus, string> = {
   checking: "PDF worker kontrol ediliyor",
-  ready: "PDF worker hazır",
+  ready: "PDF hazır",
   unavailable: "PDF worker çalışmıyor",
 }
 
@@ -23,30 +23,33 @@ export async function fetchPdfWorkerStatus(fetcher: typeof fetch = fetch): Promi
   }
 }
 
-/** Checks on mount, on window focus and every 30 seconds, so a restarted worker is noticed. */
+/** A worker that is down is asked again soon, so the editor notices when it comes up. */
+export const pdfPollInterval = (status: PdfWorkerStatus) => status === "unavailable" ? 5_000 : 30_000
+
+/** Checks on mount, on window focus and then regularly. */
 export function usePdfWorkerStatus() {
   const [status, setStatus] = useState<PdfWorkerStatus>("checking")
 
   const check = useCallback(async () => {
+    setStatus("checking")
     setStatus(await fetchPdfWorkerStatus())
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
-    const run = () => {
-      void fetchPdfWorkerStatus().then((next) => {
-        if (!cancelled) setStatus(next)
-      })
-    }
-    run()
-    const timer = setInterval(run, 30_000)
-    window.addEventListener("focus", run)
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-      window.removeEventListener("focus", run)
-    }
+  const refresh = useCallback(() => {
+    void fetchPdfWorkerStatus().then(setStatus)
   }, [])
+
+  useEffect(() => {
+    refresh()
+    window.addEventListener("focus", refresh)
+    return () => window.removeEventListener("focus", refresh)
+  }, [refresh])
+
+  const interval = pdfPollInterval(status)
+  useEffect(() => {
+    const timer = setInterval(refresh, interval)
+    return () => clearInterval(timer)
+  }, [interval, refresh])
 
   return { status, check }
 }

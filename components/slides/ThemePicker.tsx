@@ -1,8 +1,8 @@
 "use client"
 
 import Link from "next/link"
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
-import { nextIndex } from "@/lib/ui/listbox"
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react"
+import { nextIndex, placePopup } from "@/lib/ui/listbox"
 import type { SlideTheme } from "@/types/slide"
 
 export type ThemeChoice = {
@@ -71,6 +71,8 @@ export default function ThemePicker({
   onClose?: () => void
 }) {
   const [open, setOpen] = useState(false)
+  // Fixed to the window, so the toolbar line it sits in cannot cut it off.
+  const [position, setPosition] = useState<CSSProperties>({})
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -126,7 +128,11 @@ export default function ThemePicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`Tema: ${value.label}`}
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => {
+          const anchor = triggerRef.current?.getBoundingClientRect()
+          if (!open && anchor) setPosition(placePopup(anchor, { width: window.innerWidth, height: window.innerHeight }, { height: window.innerHeight * 0.75, width: 380 }))
+          setOpen(!open)
+        }}
         className="ui-select !w-auto"
       >
         <Swatches theme={value.theme} />
@@ -135,7 +141,7 @@ export default function ThemePicker({
       </button>
 
       {open ? (
-        <div className="absolute left-0 top-full z-50 mt-2 max-h-[75dvh] w-[min(380px,80vw)] overflow-y-auto rounded-xl border border-line-strong bg-elevated p-3 shadow-app">
+        <div className="ui-popup whitespace-normal !p-3" style={position}>
           <div ref={listRef} role="listbox" aria-label="Sunum teması" className="grid grid-cols-2 gap-2">
             {choices.map((choice) => {
               const selected = choice.key === value.key

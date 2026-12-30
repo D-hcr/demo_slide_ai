@@ -19,11 +19,14 @@ async function downloadFile(args: {
   filename: string
   expectedMime: string
 }) {
-  const res = await fetch(args.url, { method: "GET", cache: "no-store" })
+  // The browser's own network error is in English and says nothing useful.
+  const res = await fetch(args.url, { method: "GET", cache: "no-store" }).catch(() => {
+    throw new Error("Sunucuya ulaşılamadı. Bağlantınızı kontrol edip tekrar deneyin.")
+  })
 
   // API bazen JSON error döndürüyor olabilir
   if (!res.ok) {
-    throw new Error(await readApiError(res, "Export failed"))
+    throw new Error(await readApiError(res, "Dışa aktarma başarısız oldu."))
   }
 
   const contentType = (res.headers.get("content-type") ?? "").toLowerCase()

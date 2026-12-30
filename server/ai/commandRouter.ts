@@ -24,6 +24,8 @@ export type CommandIntent =
   | { type: "regenerate_slide_text"; slideId: string }
   | { type: "regenerate_slide_image"; slideId: string }
   | { type: "remove_slide_image"; slideId: string }
+  /** Puts a picture the user uploaded on a slide; which file is decided outside. */
+  | { type: "attach_slide_image"; slideId: string }
   | { type: "add_text_box"; slideId: string; text?: string }
   | { type: "duplicate_slide"; slideId: string }
   | { type: "delete_slide"; slideId: string }
@@ -63,6 +65,27 @@ const WORD_ORDINALS: Record<string, number> = {
 
 const DELETE_VERB = "(?:sil|silin|siliniz|silelim|silsene|silinsin|silebilirsin|siler misin|siler misiniz|silebilir misin|silebilir misiniz|silmeni istiyorum|kaldır|kaldırın|kaldıralım|kaldırsana|kaldırılsın|kaldırır mısın|kaldırır mısınız|kaldırabilir misin|kaldırmanı istiyorum|yok et|yok eder misin|delete|remove)"
 const ADD_VERB = "(?:ekle|ekleyin|ekleyelim|eklesene|ekler misin|ekleyebilir misin|oluştur|oluşturun|oluşturur musun|add|insert)"
+// "bu görseli 3 slayta koy", "seçili slayta görsel ekle": only slide references and
+// small words may stand between the picture and the verb, so "görsel içeren bir
+// slayt ekle" stays a new slide.
+const PICTURE_WORD = "(?:görseli|görsel|resmi|resim|fotoğrafı|fotoğraf)"
+const ATTACH_FILLER = "(?:bir|de|da|lütfen|buraya|şuraya|oraya|olarak|yeni|bu|şu|seçili|aktif|mevcut|\\d+|(?:inci|ıncı|uncu|üncü|nci|ncı|ncu|ncü)|(?:slayt|slayd|sayfa)(?:a|e|ya|ye|ına|ine|da|de|daki|taki))"
+const ATTACH_VERB = "(?:ekle|ekleyin|ekleyelim|eklesene|ekler misin|ekler misiniz|ekleyebilir misin|koy|koyun|koyalım|koyar mısın|koyabilir misin|yerleştir|yerleştirin|yerleştirir misin)"
+const ATTACH_IMAGE = new RegExp(
+  `(?:^| )${PICTURE_WORD}(?: ${ATTACH_FILLER})* ${ATTACH_VERB}(?= |$)|(?:^| )(?:add|insert|put|place) (?:this |the |that |an? |my )?(?:uploaded |attached )?(?:image|picture)(?= |$)`,
+)
+const THIS_PICTURE = new RegExp(`(?:^| )bu (?=${PICTURE_WORD} )|(?:^| )(?:add|insert|put|place) this (?:image|picture)`)
+
+/** A wish to put an already uploaded picture somewhere, read without a presentation. */
+export function asksToAttachPicture(text: string) {
+  const { words } = tokenize(maskQuotes(text.trim()).masked)
+  return ATTACH_IMAGE.test(words) && !isConversationalOrNegated(text)
+}
+
+/** "Bu görseli …": only meaningful when there is a picture in hand. */
+export const asksToAttachThisPicture = (text: string) =>
+  asksToAttachPicture(text) && THIS_PICTURE.test(tokenize(maskQuotes(text.trim()).masked).words)
+
 // The picture itself has to be the object: "görseldeki yazıyı kaldır" is something else.
 const REMOVE_IMAGE = new RegExp(
   `(?:^| )(?:görseli|görselini|görsel|resmi|resmini|resim|fotoğrafı|fotoğrafını|fotoğraf)(?: (?:lütfen|tamamen|komple))? (?:${DELETE_VERB}|çıkar|çıkarın)(?= |$)|(?:^| )(?:remove|delete) (?:the |this )?(?:image|picture)(?= |$)`,
@@ -452,6 +475,9 @@ export function classifyCommand(
   const slideAt = (ordinal: number | undefined) => (ordinal ? deck.slides[ordinal - 1] : undefined)
 
   // --- history -------------------------------------------------------------
+  if (/(?:^| )(?:görseli|resmi|fotoğrafı) geri (?:getir|yükle|al|ekle|getirin)/.test(words)) {
+    return none("unsupported", "Gizlenen görseli Inspector’daki “Görseller” bölümünden “Geri getir” ile açabilirsiniz; kaldırılan görsel için “geri al” yazın veya dosya listesinden yeniden ekleyin.")
+  }
   const bringsBack = /(?:^| )(?:geri (?:getir|yükle|al|ekle)|geri getirir misin|geri getirin|restore)(?= |$)/.test(words)
     || /(?:^| )(?:silinen|sildiğim|sildiğin) (?:\d+ )?slayt/.test(words)
   const mentionsSlide = /(?:slayt|sayfa|slide)/.test(words)
@@ -530,7 +556,12 @@ export function classifyCommand(
   }
 
   // --- image ---------------------------------------------------------------
-  if (/(?:görsel|resim|resmi|fotoğraf|image)/.test(words) && !/(?:layout|düzen|yerleşim)/.test(words)) {
+  if (/(?:görsel|resim|resmi|fotoğraf|image|picture)/.test(words) && !/(?:layout|düzen(?!le)|yerleşim)/.test(words)) {
+    if (ATTACH_IMAGE.test(words) && !DELETE_ANY.test(words)) {
+      // Without a number or "bu/seçili slayt" nothing is changed.
+      if (!target) return none("ambiguous", "Görseli hangi slayta ekleyeyim? Örn. “5. slayta bu görseli ekle” veya “seçili slayta görsel ekle”.")
+      return { type: "attach_slide_image", slideId: target.id }
+    }
     if (DELETE_ANY.test(words)) {
       if (!REMOVE_IMAGE.test(words)) {
         return none("unsupported", "Hiçbir şeyi silmedim. Görselin içindeki öğeleri tek tek kaldıramıyorum; görselin tamamı için “bu slayttaki görseli kaldır” yazabilirsiniz.")

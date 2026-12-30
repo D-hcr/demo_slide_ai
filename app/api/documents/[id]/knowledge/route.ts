@@ -1,11 +1,11 @@
 import { after, NextResponse } from "next/server"
-import { uploadKind } from "@/lib/knowledge/shared"
+import { PICTURE_NEEDS_PRESENTATION, uploadKind } from "@/lib/knowledge/shared"
 import { ApiError, createRequestId } from "@/server/api/errors"
 import { parseDocumentId } from "@/server/validation/request"
 import { maximumBytes } from "@/server/knowledge/files"
 import { knowledgeError, requireScope, requireUserId } from "@/server/knowledge/http"
 import { ingestFile } from "@/server/knowledge/ingest"
-import { isMissingTable, listFiles, toKnowledgeFile } from "@/server/knowledge/repository"
+import { hasSlides, isMissingTable, listFiles, toKnowledgeFile } from "@/server/knowledge/repository"
 import { searchMethod } from "@/server/knowledge/chat"
 import { acceptUpload } from "@/server/knowledge/upload"
 
@@ -71,6 +71,10 @@ export async function POST(request: Request, context: Context) {
       // Rejected below together with a missing name.
     }
     if (!fileName || fileName.length > 1_000) throw new ApiError("INVALID_REQUEST", 400, "Dosya adı eksik veya geçersiz.")
+    // A draft only holds the documents a deck will be written from.
+    if (uploadKind(fileName) === "image" && !await hasSlides(scope)) {
+      throw new ApiError("CONFLICT", 409, PICTURE_NEEDS_PRESENTATION)
+    }
     const bytes = await readUpload(request, maximumBytes(uploadKind(fileName) ?? "document"))
     const { record, duplicate, needsIngest } = await acceptUpload(scope, {
       fileName,

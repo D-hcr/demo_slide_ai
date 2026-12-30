@@ -242,16 +242,12 @@ describe("without files", () => {
   })
 })
 
-describe("with pictures only", () => {
-  it("needs a topic, keeps the general generation and puts the picture on a content slide", async () => {
-    const calls = groq()
-    const run = await create("Güneş Sistemi", [new File([new Uint8Array(png())], "gezegen.png", { type: "image/png" })])
-    const { id } = await run.result
-    expect(calls[0].name).toBe("presentation_plan")
-    const { row, deck } = await stored(id)
-    expect(row.artifactType).toBe("slides")
-    expect(deck.slides[1].imageUrl).toMatch(/^\/api\/assets\//)
-    expect(deck.slides[0].imageUrl).toBeUndefined()
+describe("pictures before the presentation exists", () => {
+  it("are not taken, with the reason shown, and documents still are", async () => {
+    const picture = new File([new Uint8Array(png())], "gezegen.png", { type: "image/png" })
+    const selected = await selectFiles([], [picture, textFile("panel.txt")])
+    expect(selected.files.map((file) => file.file.name)).toEqual(["panel.txt"])
+    expect(selected.problems).toEqual(["gezegen.png: Görsel eklemek için önce sunumu oluşturun."])
   })
 })
 

@@ -5,8 +5,11 @@ import type { PresentationElement, Slide } from "@/types/slide"
 import BulletEditor from "./BulletEditor"
 import Select from "@/components/ui/Select"
 import { THEME_FONT_KEYS, THEME_FONTS } from "@/lib/theme/customTheme"
-import { canonicalizeSlide, setSlideTitle } from "@/lib/presentation/canonical"
+import { setSlideTitle } from "@/lib/presentation/canonical"
 import { LAYOUT_OPTIONS } from "@/lib/presentation/layouts"
+import { changeSlideLayout, imageSourceOf } from "@/lib/presentation/slideEdits"
+import { sourceLocation } from "@/lib/knowledge/shared"
+import { LIMITS } from "@/server/validation/limits"
 
 interface Props {
   slide: Slide
@@ -15,6 +18,7 @@ interface Props {
   onChange: (updated: Slide) => void
   onRegenerateText: () => Promise<void>
   onRegenerateImagePrompt: () => Promise<void>
+  onAddPicture?: () => void
 }
 
 export default function ActiveSlideEditor({
@@ -24,6 +28,7 @@ export default function ActiveSlideEditor({
   onChange,
   onRegenerateText,
   onRegenerateImagePrompt,
+  onAddPicture,
 }: Props) {
   const [loadingText, setLoadingText] = useState(false)
   const [loadingPrompt, setLoadingPrompt] = useState(false)
@@ -165,7 +170,7 @@ export default function ActiveSlideEditor({
           onChange={(value) => {
             const next = LAYOUT_OPTIONS.find((option) => option.value === value)?.value
             if (!next) return
-            onChange(canonicalizeSlide({ ...slide, layout: next, elements: undefined }))
+            onChange(changeSlideLayout(slide, next))
             onSelectElement(null)
           }}
         />
@@ -193,6 +198,33 @@ export default function ActiveSlideEditor({
 
       <BulletEditor bullets={slide.bullets} onChange={updateBullets} />
 
+      <label className="block text-sm text-ink-2">
+        Konuşmacı notları
+        <textarea
+          className="mt-1 min-h-[90px] w-full rounded border border-line bg-subtle px-3 py-2 text-sm"
+          maxLength={LIMITS.speakerNotesCharacters}
+          value={slide.speakerNotes ?? slide.notes ?? ""}
+          onChange={(event) => onChange({ ...slide, speakerNotes: event.target.value, notes: event.target.value })}
+        />
+      </label>
+
+      {slide.sources?.length ? (
+        <section aria-label="Slayt kaynakları" className="space-y-1">
+          <div className="text-sm text-ink-2">Kaynaklar</div>
+          <ul className="space-y-1">
+            {slide.sources.map((source, index) => {
+              const location = sourceLocation({ fileName: source.sourceFileName, page: source.sourcePage, slide: source.sourceSlide, heading: source.sourceHeading })
+              return (
+                <li key={`${source.sourceDocumentId}:${index}`} className="rounded-lg border border-line bg-subtle px-2 py-1 text-xs">
+                  <span className="block break-all font-medium text-ink">{source.sourceFileName}</span>
+                  {location ? <span className="block text-muted">{location}</span> : null}
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      ) : null}
+
       <div className="space-y-2">
         <div className="flex items-center gap-2">
           <div className="text-sm text-ink-2">Image prompt</div>
@@ -214,8 +246,11 @@ export default function ActiveSlideEditor({
           onChange={(e) => onChange({
             ...slide,
             imagePrompt: e.target.value,
+            // Typing a prompt never throws away an uploaded or document picture.
             elements: (slide.elements ?? []).map((element) =>
-              element.type === "image" ? { ...element, imagePrompt: e.target.value, imageUrl: undefined, imageFallback: false } : element
+              element.type === "image" && !element.hidden && (!element.imageUrl || imageSourceOf(element) === "generated")
+                ? { ...element, imagePrompt: e.target.value, imageUrl: undefined, imageSource: undefined, imageFallback: false }
+                : element
             ),
           })}
           placeholder="Görsel için prompt…"
@@ -225,7 +260,7 @@ export default function ActiveSlideEditor({
       <div className="space-y-3 border-t border-line pt-5">
         <div className="flex flex-wrap gap-2">
           <button className="rounded border border-line-strong px-3 py-2 text-sm" onClick={() => addElement("text")}>+ Metin Kutusu</button>
-          <button className="rounded border border-line-strong px-3 py-2 text-sm" onClick={() => addElement("image")}>+ Görsel</button>
+          <button className="rounded border border-line-strong px-3 py-2 text-sm" onClick={() => slide.imagePrompt.trim() || !onAddPicture ? addElement("image") : onAddPicture()}>+ Görsel</button>
           <button className="rounded border border-line-strong px-3 py-2 text-sm disabled:opacity-40" disabled={!selectedElement} onClick={duplicateSelected}>Elementi Kopyala</button>
           <button className="rounded border border-danger/30 px-3 py-2 text-sm text-danger disabled:opacity-40" disabled={!selectedElement} onClick={deleteSelected}>Elementi Sil</button>
         </div>

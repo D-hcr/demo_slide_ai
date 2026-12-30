@@ -8,7 +8,6 @@ import { ApiError, apiErrorResponse, createRequestId, handleApiError } from "@/s
 import { parseJsonRequest } from "@/server/validation/request"
 import { generatePresentationRequestSchema, slideDeckSchema, type SlideDeck } from "@/server/validation/schemas"
 import { canonicalizeDeck } from "@/lib/presentation/canonical"
-import { setSlideImage } from "@/lib/presentation/slideEdits"
 import { imagePolicy, withoutPendingImages } from "@/lib/presentation/imagePolicy"
 import { documentImages } from "@/server/knowledge/documentImages"
 import { imageReport, placeDocumentImages } from "@/server/knowledge/placeImages"
@@ -123,10 +122,7 @@ async function createPresentation(
     slides = slides.map(withoutPendingImages)
     summary = `${summary}\n\nYeni görsel üretilmedi; slaytlar metin düzeninde.`
   }
-  // Pictures taken from the documents in an earlier attempt are not attachments of this request.
-  const attached = sources?.images.filter((image) => !policy.documentImages || !image.url
-    || !slides.some((slide) => slide.imageUrl === image.url)) ?? []
-  const deck = sources ? withPictures({ ...parsed, slides }, attached) : { ...parsed, slides }
+  const deck = { ...parsed, slides }
   const state: SlidesState = { deck, past: [], future: [] }
   const envelope = buildSlidesArtifactEnvelope({
     docId: documentId,
@@ -158,18 +154,6 @@ async function createPresentation(
   }
   await saveConversation(documentId, request, summary)
   return deck
-}
-
-/** The pictures the user attached go onto the content slides, in order. */
-function withPictures(deck: SlideDeck, images: Array<{ url?: string; fileName: string }>) {
-  const slides = [...deck.slides]
-  const first = slides.length > 1 ? 1 : 0
-  images.slice(0, slides.length - first).forEach((image, index) => {
-    const position = first + index
-    const placed = image.url ? setSlideImage(slides[position], image.url, image.fileName, crypto.randomUUID()) : null
-    if (placed) slides[position] = placed
-  })
-  return { ...deck, slides }
 }
 
 /** So the request and its answer are still there after a reload. */

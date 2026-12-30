@@ -223,25 +223,6 @@ function addCanonicalElements(args: {
         if (element.border) {
           slide.addShape(shapes.rect, { x, y, w, h, fill: { color: "FFFFFF", transparency: 100 }, line: outline })
         }
-      } else {
-        slide.addShape(round ? shapes.roundRect : shapes.rect, {
-          x, y, w, h, rectRadius,
-          fill: { color: hex(theme.tokens.accentSoft, "E2E8F0") },
-          line: { color: hex(theme.tokens.accentSoft, "E2E8F0"), transparency: 100 },
-        })
-        // A cover keeps a plain backdrop; a chosen placeholder keeps a small mark.
-        if (element.width >= 0.99 && element.height >= 0.99) continue
-        const art = Math.min(w * 0.28, h * 0.35, 1)
-        const cx = x + w / 2
-        const cy = y + h / 2
-        slide.addShape(shapes.ellipse, {
-          x: cx + art * 0.1, y: cy - art * 0.45, w: art * 0.28, h: art * 0.28,
-          fill: { color: hex(theme.tokens.accentSecondary, "94A3B8") },
-        })
-        slide.addShape(shapes.triangle, {
-          x: cx - art / 2, y: cy - art * 0.25, w: art, h: art * 0.6,
-          fill: { color: hex(theme.tokens.accent, "2563EB") },
-        })
       }
       continue
     }
@@ -312,7 +293,6 @@ export async function buildPptxBuffer(args: {
 
   const bg = hex(args.theme.palette.background, "FFFFFF")
   const fg = hex(args.theme.palette.foreground, "111111")
-  const muted = hex(args.theme.palette?.muted ?? "64748b", "64748b")
 
   const allowOverlay = args.theme.exportRules?.pptx?.allowOverlay !== false
   const overlayEnabled = allowOverlay && !!(args.theme.overlay?.enabled || args.theme.imageStyle?.overlayOnImage)
@@ -327,7 +307,7 @@ export async function buildPptxBuffer(args: {
 
     if (s.elements?.length) {
       const unavailableImages = new Set(s.elements
-        .filter((element) => element.type === "image" && !element.imageUrl?.startsWith("data:") && !element.imageFallback)
+        .filter((element) => element.type === "image" && !element.imageUrl?.startsWith("data:"))
         .map((element) => element.id))
       const visuals = resolveSlideVisuals(
         { ...s, title: s.title ?? "", bullets: s.bullets ?? [] } as Slide,
@@ -450,39 +430,13 @@ export async function buildPptxBuffer(args: {
     const imgX = leftIsImage ? 0.85 : W - 0.85 - imgW
     const imgY = 2.0
 
-    const textX = leftIsImage ? 0.85 + imgW + 0.6 : 0.85
-    const textW = leftIsImage ? W - textX - 0.85 : W - 0.85 - imgW - 0.6 - 0.85
-
-    // image card bg
-    slide.addShape(pptx.ShapeType.roundRect, {
-      x: imgX,
-      y: imgY,
-      w: imgW,
-      h: imgH,
-      fill: { color: "FFFFFF", transparency: 100 },
-      line: { color: "FFFFFF", transparency: 100},
-    })
+    const textX = dataUri && leftIsImage ? 0.85 + imgW + 0.6 : 0.85
+    const textW = dataUri ? W - imgW - 0.6 - 1.7 : W - 1.7
 
     if (dataUri) {
       const size = getImageSizeFromDataUri(dataUri)
-      if (size) {
-        const r = fitContain(size.w, size.h, imgX, imgY, imgW, imgH)
-        slide.addImage({ data: dataUri, x: r.x, y: r.y, w: r.w, h: r.h })
-      } else {
-        // fallback
-        slide.addImage({ data: dataUri, x: imgX, y: imgY, w: imgW, h: imgH })
-      }
-    } else {
-      slide.addText("Görsel yok", {
-        x: imgX,
-        y: imgY + imgH / 2 - 0.2,
-        w: imgW,
-        h: 0.4,
-        align: "center",
-        fontFace: "Arial",
-        fontSize: 14,
-        color: muted,
-      })
+      const box = size ? fitContain(size.w, size.h, imgX, imgY, imgW, imgH) : { x: imgX, y: imgY, w: imgW, h: imgH }
+      slide.addImage({ data: dataUri, x: box.x, y: box.y, w: box.w, h: box.h })
     }
 
     const bulletText = bullets.length ? bullets.map((b) => `• ${b}`).join("\n") : "• Bullet text"

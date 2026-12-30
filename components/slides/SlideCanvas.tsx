@@ -8,7 +8,8 @@ import { SlideImage } from "./SlideImage"
 import ImageRefreshControl from "./ImageRefreshControl"
 import ImageTools from "./ImageTools"
 import { createPortal } from "react-dom"
-import { inlineEditValue, isInlineEditable, isMultilineElement } from "@/lib/presentation/slideEdits"
+import { imageSourceOf, inlineEditValue, isInlineEditable, isMultilineElement, type LayerMove } from "@/lib/presentation/slideEdits"
+import { coveredPictures, coveredText, isBackground, keepInside, pictureCollides, SAFE_AREAS, snapBox, type Arrangement } from "@/lib/presentation/pictureLayout"
 
 type Props = {
   slide: Slide
@@ -21,6 +22,16 @@ type Props = {
   onElementsChange?: (elements: PresentationElement[]) => void
   onElementsDelete?: (ids: string[]) => void
   onImageCrop?: (elementId: string, crop: NonNullable<PresentationElement["crop"]>) => void
+  onImageReplace?: (elementId: string) => void
+  onImageHide?: (elementId: string) => void
+  onImageLayer?: (elementId: string, move: LayerMove) => void
+  onImageRotate?: (elementId: string, degrees: number) => void
+  onImageDuplicate?: (elementId: string) => void
+  onImageArrange?: (elementId: string, arrangement: Arrangement) => void
+  onImageFree?: (elementId: string, free: boolean) => void
+  onImageResolve?: (elementId: string) => void
+  /** A picture was dragged or resized and let go. */
+  onPictureSettled?: (element: PresentationElement) => void
   /** Where the picture tools are drawn; without it they float over the picture. */
   toolsHost?: HTMLElement | null
   onImageGenerated?: (elementId: string, imageUrl: string) => void
@@ -196,7 +207,6 @@ function ElementContent({
   onImageGenerated,
   onImageRemoved,
   onImageFallback,
-  imageActionsHost,
   onImageFailureChange,
 }: {
   element: ResolvedElement
@@ -206,24 +216,22 @@ function ElementContent({
   onImageGenerated?: (url: string) => void
   onImageRemoved?: () => void
   onImageFallback?: () => void
-  imageActionsHost?: HTMLElement | null
   onImageFailureChange?: (failed: boolean) => void
 }) {
   if (element.type === "shape") return null
   if (element.type === "image") {
+    const own = Boolean(element.imageUrl) && imageSourceOf(element) !== "generated"
     return (
       <SlideImage
         key={`${element.id}:${element.imagePrompt ?? ""}:${element.imageUrl ?? ""}:${element.imageFallback ? "fallback" : "active"}`}
         theme={theme}
-        imagePrompt={element.imagePrompt ?? ""}
+        imagePrompt={own ? "" : element.imagePrompt ?? ""}
         imageUrl={element.imageUrl}
         fallback={element.imageFallback}
         altText={element.altText}
         crop={element.crop}
         enableAI={enableImageGeneration}
         showActions={interactive}
-        actionsHost={element.width >= 0.98 && element.height >= 0.98 ? imageActionsHost : undefined}
-        cover={element.width >= 0.98 && element.height >= 0.98}
         compact={element.collapsed}
         onFailureChange={onImageFailureChange}
         seed={element.id}
@@ -245,6 +253,15 @@ export default function SlideCanvas({
   onElementsChange,
   onElementsDelete,
   onImageCrop,
+  onImageReplace,
+  onImageHide,
+  onImageLayer,
+  onImageRotate,
+  onImageDuplicate,
+  onImageArrange,
+  onImageFree,
+  onImageResolve,
+  onPictureSettled,
   toolsHost,
   onImageGenerated,
   onImageRemoved,
@@ -257,7 +274,6 @@ export default function SlideCanvas({
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const [scale, setScale] = useState(1)
-  const [imageActionsHost, setImageActionsHost] = useState<HTMLDivElement | null>(null)
   const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set())
   const [editing, setEditing] = useState<{ id: string; fontSize: number } | null>(null)
   const [pickingFocal, setPickingFocal] = useState<string | null>(null)
@@ -303,15 +319,22 @@ export default function SlideCanvas({
       }[event.key]
       if (!movement) return
       event.preventDefault()
-      onElementsChange?.(elements.map((element) => ({
-        ...element,
-        x: clamp(element.x + movement[0], 0, 1 - element.width),
-        y: clamp(element.y + movement[1], 0, 1 - element.height),
-      })))
+      onElementsChange?.(elements.map((element) => {
+        const moved = {
+          ...element,
+          x: clamp(element.x + movement[0], 0, 1 - element.width),
+          y: clamp(element.y + movement[1], 0, 1 - element.height),
+        }
+        if (moved.type !== "image") return moved
+        const inside = keepInside(moved)
+        // A key press may not push a picture onto text or another picture.
+        const nudged = { elements: slide.elements?.map((item) => item.id === inside.id ? inside : item) }
+        return !pictureCollides(slide, element.id) && pictureCollides(nudged, element.id) ? element : inside
+      }))
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [interactive, onElementsChange, onElementsDelete, selectedIds, slide.elements])
+  }, [interactive, onElementsChange, onElementsDelete, selectedIds, slide])
 
   function startPointerAction(
     event: React.PointerEvent,
@@ -332,6 +355,10 @@ export default function SlideCanvas({
     const initial = element
     const snap = (value: number) => snapToGrid ? Math.round(value / 0.01) * 0.01 : value
     let dragging = false
+    let latest = initial
+    const picture = initial.type === "image"
+    // Lines worth aligning with: the other things on the slide.
+    const others = visuals.elements.filter((item) => item.id !== initial.id && !item.collapsed && !isBackground(item))
     const onMove = (moveEvent: PointerEvent) => {
       // A click or double-click with a trembling hand must not nudge the element.
       if (!dragging && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return
@@ -339,23 +366,26 @@ export default function SlideCanvas({
       const effectiveScale = scale
       const dx = (moveEvent.clientX - startX) / (PRESENTATION_WIDTH * effectiveScale)
       const dy = (moveEvent.clientY - startY) / (PRESENTATION_HEIGHT * effectiveScale)
-      if (mode === "move") {
-        onElementsChange?.([{
-          ...initial,
-          x: clamp(snap(initial.x + dx), 0, 1 - initial.width),
-          y: clamp(snap(initial.y + dy), 0, 1 - initial.height),
-        }])
-      } else {
-        onElementsChange?.([{
-          ...initial,
-          width: clamp(snap(initial.width + dx), 0.05, 1 - initial.x),
-          height: clamp(snap(initial.height + dy), 0.05, 1 - initial.y),
-        }])
-      }
+      const dragged = mode === "move"
+        ? {
+            ...initial,
+            x: clamp(snap(initial.x + dx), 0, 1 - initial.width),
+            y: clamp(snap(initial.y + dy), 0, 1 - initial.height),
+          }
+        : {
+            ...initial,
+            width: clamp(snap(initial.width + dx), 0.05, 1 - initial.x),
+            height: clamp(snap(initial.height + dy), 0.05, 1 - initial.y),
+          }
+      const aligned = snapToGrid ? snapBox(dragged, others, mode) : dragged
+      // A picture keeps a usable size and, turned or not, never leaves the slide.
+      latest = picture ? keepInside(aligned) : { ...aligned, width: Math.min(aligned.width, 1 - aligned.x), height: Math.min(aligned.height, 1 - aligned.y) }
+      onElementsChange?.([latest])
     }
     const onUp = () => {
       window.removeEventListener("pointermove", onMove)
       window.removeEventListener("pointerup", onUp)
+      if (dragging && picture) onPictureSettled?.(latest)
     }
     window.addEventListener("pointermove", onMove)
     window.addEventListener("pointerup", onUp)
@@ -407,6 +437,15 @@ export default function SlideCanvas({
             }}
           />
         ))}
+        {showGrid && interactive ? [SAFE_AREAS.title, SAFE_AREAS.content, SAFE_AREAS.footer].map((area) => (
+          <div
+            key={area.y}
+            aria-hidden="true"
+            data-safe-area
+            className="pointer-events-none absolute z-[998] border border-dashed border-blue-500/40"
+            style={{ left: area.x * PRESENTATION_WIDTH, top: area.y * PRESENTATION_HEIGHT, width: area.width * PRESENTATION_WIDTH, height: area.height * PRESENTATION_HEIGHT }}
+          />
+        )) : null}
         {visuals.elements.map((element) => {
           const selected = interactive && selectedIds.includes(element.id)
           // Handlers receive the stored element, never the themed copy.
@@ -415,19 +454,21 @@ export default function SlideCanvas({
           const source = stored && !element.collapsed
             ? { ...stored, x: element.x, y: element.y, width: element.width, height: element.height }
             : undefined
+          const covering = selected && element.type === "image" && !element.collapsed && pictureCollides(slide, element.id)
           const editable = interactive && !!onTextCommit && !!stored && isInlineEditable(element)
           const isEditing = editable && editing?.id === element.id
           return (
             <div
               key={element.id}
               data-element-type={element.type}
+              data-covering={covering || undefined}
               title={editable && !isEditing ? "Düzenlemek için çift tıklayın" : undefined}
               onDoubleClick={editable ? (event) => {
                 event.stopPropagation()
                 const fitted = event.currentTarget.querySelector<HTMLElement>("[data-fitted]")
                 setEditing({ id: element.id, fontSize: Number.parseFloat(fitted?.style.fontSize ?? "") || element.fontSize || 30 })
               } : undefined}
-              className={selected ? "outline outline-2 outline-blue-500" : ""}
+              className={covering ? "outline outline-4 outline-amber-500" : selected ? "outline outline-2 outline-blue-500" : ""}
               style={{
                 position: "absolute",
                 boxSizing: "border-box",
@@ -442,7 +483,8 @@ export default function SlideCanvas({
                 ...borderCss(element.border),
                 boxShadow: element.shadow,
                 borderRadius: element.radius,
-                overflow: "hidden",
+                // The status strip of a missing picture is small; its label may reach above it.
+                overflow: element.collapsed ? "visible" : "hidden",
                 cursor: interactive ? "move" : "default",
               }}
               onPointerDown={(event) => {
@@ -480,7 +522,6 @@ export default function SlideCanvas({
                 onImageGenerated={(url) => onImageGenerated?.(element.id, url)}
                 onImageRemoved={() => onImageRemoved?.(element.id)}
                 onImageFallback={() => onImageFallback?.(element.id)}
-                imageActionsHost={imageActionsHost}
                 onImageFailureChange={(failed) => reportImageFailure(element.id, failed)}
               />}
               {selected && element.id === primaryId && !isEditing ? (
@@ -494,12 +535,10 @@ export default function SlideCanvas({
             </div>
           )
         })}
-        {/* Above overlays and text, so a failed cover picture can still be retried or removed. */}
-        <div ref={setImageActionsHost} className="pointer-events-none absolute inset-x-0 bottom-12 z-40 flex justify-center" />
       </div>
       {/* Outside the scaled slide, so these stay readable at any zoom. */}
       {interactive && enableImageGeneration ? visuals.elements
-        .filter((element) => element.type === "image" && element.imageUrl && !element.collapsed && !failedImages.has(element.id))
+        .filter((element) => element.type === "image" && element.imageUrl && imageSourceOf(element) === "generated" && !element.collapsed && !failedImages.has(element.id))
         .map((element) => (
           <ImageRefreshControl
             key={element.id}
@@ -520,7 +559,19 @@ export default function SlideCanvas({
               picking={pickingFocal === element.id}
               onPickFocal={(picking) => setPickingFocal(picking ? element.id : null)}
               onCrop={(crop) => onImageCrop(element.id, crop)}
-              onPlaceholder={() => onImageFallback?.(element.id)}
+              onReplace={onImageReplace ? () => onImageReplace(element.id) : undefined}
+              onHide={onImageHide ? () => onImageHide(element.id) : undefined}
+              onLayer={onImageLayer ? (move) => onImageLayer(element.id, move) : undefined}
+              onRotate={onImageRotate ? (degrees) => onImageRotate(element.id, degrees) : undefined}
+              onDuplicate={onImageDuplicate ? () => onImageDuplicate(element.id) : undefined}
+              onArrange={onImageArrange ? (arrangement) => onImageArrange(element.id, arrangement) : undefined}
+              onFree={onImageFree ? (free) => onImageFree(element.id, free) : undefined}
+              onResolve={onImageResolve ? () => onImageResolve(element.id) : undefined}
+              // In the toolbar this button is pinned beside the tools, so it is never scrolled away.
+              onClear={!toolsHost && onSelectElement ? () => onSelectElement(null) : undefined}
+              free={slide.elements?.find((item) => item.id === element.id)?.allowOverlap}
+              collides={coveredText(slide, element.id).length > 0}
+              stacked={coveredPictures(slide, element.id).length > 0}
               onRemove={() => onImageRemoved?.(element.id)}
             />
           )

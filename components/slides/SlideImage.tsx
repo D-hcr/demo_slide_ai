@@ -1,7 +1,6 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { createPortal } from "react-dom"
 import type { PresentationElement, SlideTheme } from "@/types/slide"
 import { requestGeneratedImage } from "@/lib/image/client"
 import { normalizeImagePrompt } from "@/lib/image/normalization"
@@ -9,25 +8,9 @@ import { wantsGeneration } from "@/lib/presentation/imagePolicy"
 
 type ImageStatus = "idle" | "queued" | "loading" | "ready" | "failed" | "fallback"
 
-/** Small themed artwork shown instead of an empty box. */
-function Illustration({ theme }: { theme: SlideTheme }) {
-  const { accent, accentSecondary, surfaceElevated } = theme.tokens
-  return (
-    <svg viewBox="0 0 160 110" aria-hidden="true" style={{ width: "28%", maxWidth: 96 }}>
-      <rect x="8" y="10" width="144" height="90" rx={Math.min(16, theme.tokens.radius)} fill={surfaceElevated} />
-      <circle cx="116" cy="36" r="12" fill={accentSecondary} />
-      <path d="M22 88 L62 42 L92 76 L108 60 L138 88 Z" fill={accent} opacity="0.85" />
-    </svg>
-  )
-}
-
 type SlideImageProps = {
   theme: SlideTheme
   showActions?: boolean
-  /** Where to draw the actions when something (a cover overlay) lies on top of the picture. */
-  actionsHost?: HTMLElement | null
-  /** Fills the whole slide, behind everything else. */
-  cover?: boolean
   /** The picture gave up its area; only the status strip is left. */
   compact?: boolean
   onFailureChange?: (failed: boolean) => void
@@ -45,11 +28,26 @@ type SlideImageProps = {
   className?: string
 }
 
+function StatusAction({ theme, label, onPress }: { theme: SlideTheme; label: string; onPress: () => void }) {
+  return (
+    <button
+      type="button"
+      className="rounded-full border px-2.5 py-1 text-xs font-semibold"
+      style={{ borderColor: theme.tokens.accent, background: theme.tokens.surfaceElevated, color: theme.tokens.primaryText }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation()
+        onPress()
+      }}
+    >
+      {label}
+    </button>
+  )
+}
+
 export function SlideImage({
   theme,
   showActions = false,
-  actionsHost,
-  cover = false,
   compact = false,
   onFailureChange,
   imagePrompt,
@@ -137,96 +135,47 @@ export function SlideImage({
     onFailureChangeRef.current?.(failed)
   }, [failed])
 
-  const frame = {
-    background: theme.tokens.accentSoft,
-    color: theme.tokens.primaryText,
-    fontFamily: theme.tokens.bodyFont,
-  }
+  const loading = !sourceUrl && !fallbackMode && (status === "queued" || status === "loading")
+  const missing = !displayedUrl || displayedUrl === failedUrl || (!sourceUrl && status === "failed")
 
-  if (!sourceUrl && !fallbackMode && (status === "queued" || status === "loading")) {
+  if (loading || missing) {
+    const state: ImageStatus = loading ? status : fallbackMode ? "fallback" : status === "failed" || failedUrl ? "failed" : "idle"
+    // Only the editor says anything; thumbnails and locked slides show nothing at all.
+    if (!showActions) return <div className="h-full w-full" data-image-state={state} />
+    const chip = { background: theme.tokens.surfaceElevated, color: theme.tokens.mutedText, borderColor: theme.tokens.border, fontFamily: theme.tokens.bodyFont }
+    const label = loading
+      ? status === "queued" ? "Görsel sırada…" : "Görsel hazırlanıyor…"
+      : cancelled ? "Görsel iptal edildi" : "Görsel kullanılamıyor"
     return (
-      <div className="flex h-full w-full animate-pulse flex-col items-center justify-center gap-3 text-center" style={frame} data-image-state={status}>
-        <Illustration theme={theme} />
-        <div className="text-base font-semibold">{status === "queued" ? "Görsel sırada…" : "Görsel hazırlanıyor…"}</div>
-        <div role="progressbar" aria-label="Görsel yükleniyor" className="h-2 w-2/3 max-w-56 overflow-hidden rounded-full" style={{ background: theme.tokens.surfaceElevated }}>
-          <div className="h-full w-1/2 animate-pulse rounded-full" style={{ background: theme.tokens.accent }} />
+      <div className={`flex h-full w-full gap-2 ${compact ? "items-end justify-end" : "flex-col items-center justify-center text-center"}`} data-image-state={state}>
+        <div className="flex flex-wrap items-center justify-center gap-2" style={{ zoom: "var(--control-scale, 1)" }}>
+          <span role="status" className="rounded-full border px-2.5 py-1 text-xs font-medium" style={chip}>{label}</span>
+          {loading ? (
+            <>
+              <span role="progressbar" aria-label="Görsel yükleniyor" className="h-1.5 w-20 overflow-hidden rounded-full" style={{ background: theme.tokens.border }}>
+                <span className="block h-full w-1/2 animate-pulse rounded-full" style={{ background: theme.tokens.accent }} />
+              </span>
+              <StatusAction theme={theme} label="İptal" onPress={() => {
+                setCancelled(true)
+                controllerRef.current?.abort()
+              }} />
+            </>
+          ) : (
+            <>
+              {prompt.length >= 3 ? <StatusAction theme={theme} label="Tekrar dene" onPress={() => {
+                setFallbackMode(false)
+                setFailedUrl(undefined)
+                setRetry((value) => ({ nonce: (value?.nonce ?? 0) + 1, replacedUrl: imageUrl }))
+              }} /> : null}
+              {!fallbackMode && !compact ? <StatusAction theme={theme} label="Metin düzenine geç" onPress={() => {
+                setFallbackMode(true)
+                setStatus("fallback")
+                onUseFallback?.()
+              }} /> : null}
+              <StatusAction theme={theme} label="Görseli kaldır" onPress={() => onRemoved?.()} />
+            </>
+          )}
         </div>
-        {showActions ? (
-          <button
-            type="button"
-            className="rounded-full border px-3 py-1.5 text-sm font-semibold"
-            style={{ zoom: "var(--control-scale, 1)", borderColor: theme.tokens.accent, background: theme.tokens.surfaceElevated, color: theme.tokens.primaryText }}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation()
-              setCancelled(true)
-              controllerRef.current?.abort()
-            }}
-          >
-            İptal
-          </button>
-        ) : null}
-      </div>
-    )
-  }
-
-  if (!displayedUrl || displayedUrl === failedUrl || (!sourceUrl && status === "failed")) {
-    const state: ImageStatus = fallbackMode ? "fallback" : status === "failed" || failedUrl ? "failed" : "idle"
-    const action = (label: string, onClick: () => void) => (
-      <button
-        type="button"
-        className="rounded-full border px-3 py-1.5 text-sm font-semibold"
-        style={{ borderColor: theme.tokens.accent, background: theme.tokens.surfaceElevated, color: theme.tokens.primaryText }}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation()
-          onClick()
-        }}
-      >
-        {label}
-      </button>
-    )
-    const controls = showActions ? (
-      <div className="flex flex-col items-center gap-2" style={{ zoom: "var(--control-scale, 1)" }}>
-        {state === "failed" ? <div className="text-sm font-semibold">{cancelled ? "Görsel iptal edildi" : "Görsel üretilemedi"}</div> : null}
-        <div className="flex flex-wrap justify-center gap-2">
-            {prompt.length >= 3 ? action("Tekrar dene", () => {
-              setFallbackMode(false)
-              setFailedUrl(undefined)
-              setRetry((value) => ({ nonce: (value?.nonce ?? 0) + 1, replacedUrl: imageUrl }))
-            }) : null}
-            {!fallbackMode ? action("Güvenli placeholder kullan", () => {
-              setFallbackMode(true)
-              setStatus("fallback")
-              onUseFallback?.()
-            }) : null}
-            {action("Görseli kaldır", () => onRemoved?.())}
-        </div>
-      </div>
-    ) : null
-    if (compact) {
-      return (
-        <div className="flex h-full w-full items-center justify-end gap-3 whitespace-nowrap" style={{ color: theme.tokens.mutedText, fontFamily: theme.tokens.bodyFont }} data-image-state={state}>
-          {controls}
-        </div>
-      )
-    }
-    // Without a picture the box is a quiet card, not a block of accent colour.
-    const quiet = cover ? frame : {
-      ...frame,
-      background: theme.tokens.surfaceElevated,
-      color: theme.tokens.mutedText,
-      border: `1px solid ${theme.tokens.border}`,
-      borderRadius: theme.tokens.radius,
-    }
-    return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-3 text-center" style={quiet} data-image-state={state}>
-        {/* A mark for a failed or chosen placeholder; a cover stays a plain backdrop. */}
-        {state !== "idle" && !cover ? <Illustration theme={theme} /> : null}
-        {controls && actionsHost ? createPortal(
-          <div className="pointer-events-auto flex flex-col items-center gap-2 rounded-xl p-2 shadow-lg" style={frame}>{controls}</div>,
-          actionsHost,
-        ) : controls}
       </div>
     )
   }

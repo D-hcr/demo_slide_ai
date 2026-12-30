@@ -1,7 +1,27 @@
 "use client"
 
-import { setSlideImage } from "@/lib/presentation/slideEdits"
-import PictureUpload from "./PictureUpload"
+import {
+  addSlidePicture,
+  FREE_POSITION_QUESTION,
+  movedPictures,
+  assetImageSource,
+  changeSlideLayout,
+  hideSlidePicture,
+  movePictureLayer,
+  removeSlideImage,
+  mayReplacePicture,
+  putGeneratedPicture,
+  replaceSlidePicture,
+  showSlidePicture,
+  type LayerMove,
+} from "@/lib/presentation/slideEdits"
+import { requestGeneratedImage } from "@/lib/image/client"
+import SlideImagesPanel from "./SlideImagesPanel"
+import { usePictureUpload } from "./usePictureUpload"
+import PanelHandle from "@/components/editor/PanelHandle"
+import { resetPanelLayout, setPanelOpen, usePanelLayout } from "@/components/editor/panelStore"
+import { useKnowledge } from "@/components/chat/useKnowledge"
+import { IMAGE_ACCEPT, IMAGE_EXTENSIONS, type KnowledgeFile } from "@/lib/knowledge/shared"
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { SlideDeck, Slide, DeckMeta, SlideTheme } from "@/types/slide"
 
@@ -11,8 +31,6 @@ import SlideToolbar from "./SlideToolbar"
 import FormatToolbar from "./FormatToolbar"
 import ThemePicker from "./ThemePicker"
 import ActiveSlideView from "./ActiveSlideView"
-import { useInspectorPreference } from "./useInspectorPreference"
-import { useRailPreference } from "./useRailPreference"
 import PaletteEditor from "@/components/theme/PaletteEditor"
 import ColorField from "@/components/ui/ColorField"
 import Popover from "@/components/ui/Popover"
@@ -72,6 +90,16 @@ function adoptServerIds(local: SlideDeck, ids: Map<string, string>): SlideDeck {
   }
 }
 
+/** What a closed column leaves behind: the button that opens it again. */
+function CollapsedPanel({ label, onOpen }: { label: string; onOpen: () => void }) {
+  return (
+    <div className="flex w-9 shrink-0 flex-col items-center gap-3 border-r border-line bg-surface py-2 max-md:hidden">
+      <button type="button" className="ui-btn !px-1.5" aria-label={`${label} panelini aç`} title={`${label} panelini aç`} onClick={onOpen}>›</button>
+      <span aria-hidden="true" className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted [writing-mode:vertical-rl]">{label}</span>
+    </div>
+  )
+}
+
 export default function SlideWorkspace({
   deck,
   deckId,
@@ -83,8 +111,7 @@ export default function SlideWorkspace({
   locked = false,
   registerImageInsert,
   onPictureUploaded,
-  inspectorRequest,
-  onInspectorToggled,
+  userId = "",
 }: {
   deck: SlideDeck | null
   deckId: string
@@ -99,11 +126,10 @@ export default function SlideWorkspace({
   locked?: boolean
   /** Lets the chat put an uploaded picture on the open slide. */
   registerImageInsert?: (insert: ((url: string, altText: string) => void) | null) => void
-  /** A picture was uploaded from the inspector; the file list elsewhere is stale. */
+  /** A picture was uploaded here; the file list elsewhere is stale. */
   onPictureUploaded?: () => void
-  /** Opens or closes the inspector for this visit, without changing the saved choice. */
-  inspectorRequest?: boolean
-  onInspectorToggled?: () => void
+  /** Whose column layout to use. */
+  userId?: string
 }) {
   const [localDeck, setLocalDeck] = useState<SlideDeck | null>(null)
 
@@ -112,9 +138,25 @@ export default function SlideWorkspace({
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [previewTheme, setPreviewTheme] = useState<SlideTheme | null>(null)
   const { themes: customThemes, setThemes: setCustomThemes } = useCustomThemes()
-  const rail = useRailPreference()
-  const { open: preferredInspector, setOpen: setInspectorOpen } = useInspectorPreference()
-  const inspectorOpen = inspectorRequest ?? preferredInspector
+  const layout = usePanelLayout(userId)
+  const inspectorOpen = layout.panels.inspector.open
+  const railOpen = layout.panels.rail.open
+  const pictures = usePictureUpload(deckId)
+  const assets = useKnowledge(deckId)
+  const fileRef = useRef<HTMLInputElement>(null)
+  // What the file being chosen is for: a new picture, or one that replaces an element.
+  const replaceRef = useRef<string | undefined>(undefined)
+  // Slides added here get the server's ID on the next save; an upload may outlast that.
+  const renamedRef = useRef(new Map<string, string>())
+  const [draggingPicture, setDraggingPicture] = useState(false)
+  /** What an automatic change did, so it never happens silently. */
+  const [notice, setNotice] = useState<string | null>(null)
+  // Notices float over the canvas; long enough to read, then out of the way.
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(null), 8_000)
+    return () => clearTimeout(timer)
+  }, [notice])
   const { status: pdfStatus, check: checkPdfWorker } = usePdfWorkerStatus()
   const [zoom, setZoom] = useState(1)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -166,16 +208,18 @@ export default function SlideWorkspace({
   }, [activeId])
 
   const hasSlides = Boolean(localDeck?.slides.length)
+  const stacked = layout.stacked
   useEffect(() => {
     const stage = stageRef.current
     if (!stage) return
-    // "Fit" means the whole 16:9 slide is visible in both directions.
-    const update = () => setFitWidth(Math.max(120, Math.min(stage.clientWidth - 32, (stage.clientHeight - 72) * 16 / 9)))
+    // "Fit" means the whole 16:9 slide is visible in both directions. Stacked, the
+    // page scrolls and only the width limits it.
+    const update = () => setFitWidth(Math.max(120, Math.min(stage.clientWidth - 32, stacked ? Infinity : (stage.clientHeight - 72) * 16 / 9)))
     update()
     const observer = new ResizeObserver(update)
     observer.observe(stage)
     return () => observer.disconnect()
-  }, [hasSlides])
+  }, [hasSlides, stacked])
 
   const [isExportingPdf, setIsExportingPdf] = useState(false)
   const [isExportingPptx, setIsExportingPptx] = useState(false)
@@ -231,6 +275,7 @@ export default function SlideWorkspace({
         latestServerDeckRef.current = data
         // Keeps a freshly added box selected once the server has named it.
         const ids = serverIds(payload.slides, data.slides)
+        for (const [from, to] of ids) if (from !== to) renamedRef.current.set(from, to)
         setSelectedIds((current) => current.map((id) => ids.get(id) ?? id))
         versionRef.current = data.version
         setCurrentVersion(data.version)
@@ -272,23 +317,117 @@ export default function SlideWorkspace({
     return dirtyRef.current ? saveDeck() : true
   }, [saveDeck])
 
-  // Rebuilt after every render so it sees the open slide; the parent keeps one stable function.
-  const insertImageRef = useRef<(url: string, altText: string) => void>(() => undefined)
-  useEffect(() => {
-    insertImageRef.current = (url, altText) => {
-      if (locked || !localDeck) return
-      const slide = localDeck.slides.find((item) => item.id === activeId) ?? localDeck.slides[0]
-      const updated = slide ? setSlideImage(slide, url, altText, crypto.randomUUID()) : null
-      if (!updated) return
-      setLocalDeck((prev) => prev ? { ...prev, slides: prev.slides.map((item) => item.id === updated.id ? updated : item) } : prev)
+  /** Changes one slide as it is now, even when the caller started a while ago. */
+  function editPictures(slideId: string | undefined, edit: (slide: Slide) => Slide | null): string | null {
+    if (locked) return "Sohbet komutu sürerken görsel eklenemedi. Komut bitince dosya listesinden “Slayta ekle”ye basın."
+    const id = slideId && (renamedRef.current.get(slideId) ?? slideId)
+    const slide = localDeck?.slides.find((item) => item.id === id)
+    if (!slide) return "Görsel için önce bir slayt seçin."
+    const updated = edit(slide)
+    if (!updated) return "Bu slayta daha fazla öğe eklenemiyor."
+    if (updated === slide) return null
+    setLocalDeck((prev) => prev ? { ...prev, slides: prev.slides.map((item) => item.id === updated.id ? updated : item) } : prev)
+    editRevision.current += 1
+    setIsDirty(true)
+    return null
+  }
+
+  function putPicture(slideId: string | undefined, file: { url: string; fileName: string }, replaceId?: string) {
+    const source = assetImageSource(file.fileName)
+    if (replaceId) return editPictures(slideId, (slide) => replaceSlidePicture(slide, replaceId, file.url, file.fileName, source))
+    let continuation: Slide | undefined
+    let target = ""
+    let declined = false
+    let rearranged = false
+    const problem = editPictures(slideId, (slide) => {
+      const room = (localDeck?.slides.length ?? 0) < LIMITS.slideCount
+      const result = addSlidePicture(slide, file.url, file.fileName, crypto.randomUUID(), source, room ? `client-new-${crypto.randomUUID()}` : undefined)
+      if (!result) return null
+      if (result.overlapping && !window.confirm(FREE_POSITION_QUESTION)) {
+        declined = true
+        return slide
+      }
+      continuation = result.continuation
+      target = slide.id
+      rearranged = movedPictures(slide, result.slide)
+      return result.slide
+    })
+    if (declined) return "Görsel slayta eklenmedi. Yer açtıktan sonra Inspector’daki listeden ekleyebilirsiniz."
+    if (rearranged) setNotice("Görseller üst üste binmesin diye yeniden dizildi. ↩ ile geri alabilirsiniz.")
+    if (problem || !continuation) return problem
+    const rest = continuation
+    setLocalDeck((prev) => {
+      const at = prev?.slides.findIndex((slide) => slide.id === target) ?? -1
+      const inserted = prev && at >= 0 ? insertSlides(prev.slides, { kind: "after", slideNumber: at + 1 }, [rest]) : null
+      return prev && inserted ? { ...prev, slides: inserted.slides } : prev
+    })
+    setNotice("Metin görselle birlikte sığmadığı için slayt ikiye bölündü. ↩ ile geri alabilirsiniz.")
+    return null
+  }
+
+  /**
+   * "AI görseliyle değiştir": the server writes a new prompt, the picture is generated
+   * from it and swapped in as one edit, so one undo brings the old picture back.
+   */
+  async function replaceWithAiPicture() {
+    if (!activeSlide || locked) return
+    const selectedPicture = pictureSelected ? primaryId : undefined
+    if (!mayReplacePicture(activeSlide, (question) => window.confirm(question), selectedPicture)) return
+    const updated = await regenerate("imagePrompt")
+    if (!updated) return
+    const pictures_ = (updated.elements ?? []).filter((element) => element.type === "image" && !element.hidden)
+    // An empty picture area generates itself on the canvas once it has a prompt.
+    if (pictures_.length && !pictures_.some((element) => element.imageUrl)) return
+    setNotice("Yeni AI görseli hazırlanıyor…")
+    try {
+      const prompt = updated.imagePrompt || pictures_[0]?.imagePrompt || updated.title
+      const { imageUrl } = await requestGeneratedImage(prompt, crypto.getRandomValues(new Uint32Array(1))[0])
+      const newId = `client-new-${crypto.randomUUID()}`
+      const id = renamedRef.current.get(updated.id) ?? updated.id
+      // Saving before the request may have given the selected picture its server id.
+      const target = selectedPicture && (renamedRef.current.get(selectedPicture) ?? selectedPicture)
+      setLocalDeck((prev) => prev
+        ? { ...prev, slides: prev.slides.map((slide) => slide.id === id ? putGeneratedPicture(slide, imageUrl, prompt, newId, target) ?? slide : slide) }
+        : prev)
       editRevision.current += 1
       setIsDirty(true)
+      setNotice("Görsel AI görseliyle değiştirildi. ↩ ile eskisine dönebilirsiniz.")
+    } catch {
+      setNotice("Yeni AI görseli alınamadı; slayttaki görsel korundu.")
     }
+  }
+
+  // Rebuilt after every render so it sees the open slide; the parent keeps one stable function.
+  const putPictureRef = useRef(putPicture)
+  const activeIdRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    putPictureRef.current = putPicture
+    activeIdRef.current = (localDeck?.slides.find((item) => item.id === activeId) ?? localDeck?.slides[0])?.id
   })
   useEffect(() => {
-    registerImageInsert?.((url, altText) => insertImageRef.current(url, altText))
+    registerImageInsert?.((url, altText) => {
+      putPictureRef.current(activeIdRef.current, { url, fileName: altText })
+    })
     return () => registerImageInsert?.(null)
   }, [registerImageInsert])
+
+  function choosePicture(replaceId?: string) {
+    replaceRef.current = replaceId
+    fileRef.current?.click()
+  }
+
+  /** The slide that is selected when the file is chosen or dropped receives it. */
+  async function addPictureFiles(files: File[], replaceId?: string) {
+    const slideId = activeIdRef.current
+    for (const [index, file] of files.entries()) {
+      const saved = await pictures.upload(file)
+      if (!saved?.url) return
+      assets.refresh()
+      onPictureUploaded?.()
+      const problem = putPictureRef.current(slideId, { url: saved.url, fileName: saved.fileName }, index === 0 ? replaceId : undefined)
+      if (problem) return pictures.fail(saved.fileName, problem)
+    }
+  }
 
   useEffect(() => {
     registerFlush?.(flush)
@@ -470,10 +609,10 @@ export default function SlideWorkspace({
     setIsDirty(true)
   }
 
-  async function regenerate(mode: "text" | "imagePrompt") {
-    if (!activeSlide || !deckId || !localDeck) return
+  async function regenerate(mode: "text" | "imagePrompt"): Promise<Slide | null> {
+    if (!activeSlide || !deckId || !localDeck) return null
     const activeIndex = localDeck.slides.findIndex((slide) => slide.id === activeSlide.id)
-    if (isDirty && !await saveDeck()) return
+    if (isDirty && !await saveDeck()) return null
     const persistedSlideId = latestServerDeckRef.current?.slides[activeIndex]?.id ?? activeSlide.id
     const revisionAtStart = editRevision.current
     try {
@@ -486,7 +625,7 @@ export default function SlideWorkspace({
       if (!res.ok) {
         setHasConflict(res.status === 409)
         setSaveError(await readApiError(res, "Slayt yenilenemedi."))
-        return
+        return null
       }
       const data = await res.json() as {
         slide: Slide
@@ -497,7 +636,7 @@ export default function SlideWorkspace({
       if (editRevision.current !== revisionAtStart) {
         setHasConflict(true)
         setSaveError("AI yenileme sırasında yerel değişiklik yapıldı. Veri kaybını önlemek için en güncel sürümü yükleyin.")
-        return
+        return null
       }
       updateSlide(data.slide, { silent: true })
       if (latestServerDeckRef.current) {
@@ -511,8 +650,10 @@ export default function SlideWorkspace({
       setFutureLen(data.futureLen)
       setIsDirty(false)
       onSaved?.()
+      return data.slide
     } catch {
       setSaveError("Slayt yenilenemedi. Bağlantınızı kontrol edip yeniden deneyin.")
+      return null
     }
   }
 
@@ -632,6 +773,7 @@ export default function SlideWorkspace({
   const selection = selectedIds.filter((id) => activeSlide?.elements?.some((element) => element.id === id))
   const primaryId = selection[selection.length - 1] ?? null
   const formatting = Boolean(activeSlide && selectedTextElements(activeSlide.elements ?? [], selection).length)
+  const pictureSelected = !formatting && Boolean(activeSlide?.elements?.some((element) => element.id === primaryId && element.type === "image" && !element.hidden))
 
   function selectElement(id: string | null, additive?: boolean) {
     setSelectedIds((current) => {
@@ -658,7 +800,10 @@ export default function SlideWorkspace({
         onMoveDown={() => moveSlide("down")}
         onSave={() => void saveDeck()}
         onRegenerateText={() => regenerate("text")}
-        onRegenerateImage={() => regenerate("imagePrompt")}
+        onRegenerateImage={() => void replaceWithAiPicture()}
+        pictureSelected={pictureSelected}
+        pictureToolsRef={setToolsHost}
+        onClearSelection={() => setSelectedIds([])}
         onExportPdf={() => void exportFile("pdf", setIsExportingPdf)}
         onExportPptx={() => void exportFile("pptx", setIsExportingPptx)}
         isExportingPdf={isExportingPdf}
@@ -674,10 +819,7 @@ export default function SlideWorkspace({
         deckId={deckId}
         pdfStatus={pdfStatus}
         onRecheckPdf={() => void checkPdfWorker()}
-        onToggleInspector={() => {
-          setInspectorOpen(!inspectorOpen)
-          onInspectorToggled?.()
-        }}
+        onToggleInspector={() => setPanelOpen(userId, "inspector", !inspectorOpen)}
         inspectorOpen={inspectorOpen}
         zoom={zoom}
         onZoomChange={setZoom}
@@ -685,19 +827,14 @@ export default function SlideWorkspace({
         onToggleGrid={() => setShowGrid((value) => !value)}
         snapToGrid={snapToGrid}
         onToggleSnap={() => setSnapToGrid((value) => !value)}
-        onToggleRail={rail.toggle}
-        railOpen={rail.open}
+        onToggleRail={() => setPanelOpen(userId, "rail", !railOpen)}
+        railOpen={railOpen}
+        onAddPicture={() => choosePicture()}
+        addingPicture={pictures.busy || locked}
+        onResetLayout={() => resetPanelLayout(userId)}
         status={
-          <span role="status" className="flex flex-wrap items-center gap-2 px-1">
+          <span role="status" className="px-1">
             <span className={`rounded-full px-2.5 py-0.5 font-semibold ${saveStatus.tone}`}>{saveStatus.label}</span>
-            {saveError ? <span className="text-danger">{saveError}</span> : null}
-            {exportError ? <span className="text-danger">{exportError}</span> : null}
-            {locked ? <span className="text-muted">Sohbet komutu uygulanıyor…</span> : null}
-            {hasConflict ? (
-              <button type="button" className="ui-btn-primary" onClick={() => location.reload()}>
-                En güncel sürümü yükle
-              </button>
-            ) : null}
           </span>
         }
         formatTools={formatting && activeSlide ? (
@@ -706,7 +843,6 @@ export default function SlideWorkspace({
             theme={canvasTheme}
             selectedIds={selection}
             onChange={updateSlide}
-            onClear={() => setSelectedIds([])}
           />
         ) : undefined}
         themeControl={
@@ -740,9 +876,11 @@ export default function SlideWorkspace({
               value={activeSlide.layout ?? "text-image"}
               options={LAYOUT_OPTIONS}
               onChange={(value) => {
-                const layout = LAYOUT_OPTIONS.find((option) => option.value === value)?.value
-                if (!layout) return
-                updateSlide(canonicalizeSlide({ ...activeSlide, layout, elements: undefined }))
+                const next = LAYOUT_OPTIONS.find((option) => option.value === value)?.value
+                if (!next) return
+                const laidOut = changeSlideLayout(activeSlide, next)
+                if (laidOut === activeSlide) return setNotice("Görseller bu düzende üst üste bineceği için düzen değişmedi.")
+                updateSlide(laidOut)
                 setSelectedIds([])
               }}
             />
@@ -760,38 +898,83 @@ export default function SlideWorkspace({
         ) : null}
       />
 
+      <input
+        ref={fileRef}
+        type="file"
+        accept={IMAGE_ACCEPT}
+        className="hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          event.target.value = ""
+          if (file) void addPictureFiles([file], replaceRef.current)
+        }}
+      />
+      {/* Messages float over the editor: a new line here would push the slide down. */}
+      <div className="relative z-30">
+        <div className="pointer-events-none absolute right-2 top-1 flex max-w-[calc(100%-1rem)] flex-col items-end gap-1 text-xs [&>*]:pointer-events-auto">
+          {saveError ? <p role="alert" className="rounded-lg border border-line bg-danger-soft px-3 py-1.5 text-danger shadow-app">{saveError}</p> : null}
+          {exportError ? <p role="alert" className="rounded-lg border border-line bg-danger-soft px-3 py-1.5 text-danger shadow-app">{exportError}</p> : null}
+          {locked ? <p role="status" className="rounded-lg border border-line bg-surface px-3 py-1.5 text-muted shadow-app">Sohbet komutu uygulanıyor…</p> : null}
+          {notice ? <button type="button" role="status" className="rounded-lg border border-line bg-accent-soft px-3 py-1.5 text-left text-accent-ink shadow-app" title="Kapatmak için tıklayın" onClick={() => setNotice(null)}>{notice} ✕</button> : null}
+          {hasConflict ? <button type="button" className="ui-btn-primary shadow-app" onClick={() => location.reload()}>En güncel sürümü yükle</button> : null}
+          {pictures.state.phase !== "idle" ? (
+            <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1.5 shadow-app">
+              <span role={pictures.state.phase === "failed" ? "alert" : "status"} className={pictures.state.phase === "failed" ? "text-danger" : pictures.state.phase === "ready" ? "font-semibold text-success" : "text-ink-2"}>
+                {pictures.state.phase === "uploading" ? `Yükleniyor %${pictures.state.progress}`
+                  : pictures.state.phase === "processing" ? "Görsel işleniyor…"
+                    : pictures.state.phase === "ready" ? "Görsel hazır"
+                      : pictures.state.error}
+                {" · "}{pictures.state.name}
+              </span>
+              {pictures.busy ? (
+                <span role="progressbar" aria-label="Görsel yükleme" aria-valuenow={pictures.state.phase === "uploading" ? pictures.state.progress : 100} className="h-1.5 w-40 overflow-hidden rounded-full bg-subtle">
+                  <span className={`block h-full rounded-full bg-accent ${pictures.state.phase === "processing" ? "animate-pulse" : ""}`} style={{ width: `${pictures.state.phase === "uploading" ? pictures.state.progress : 100}%` }} />
+                </span>
+              ) : <button type="button" className="ui-btn !px-1.5 !py-0.5" aria-label="Görsel durumunu kapat" onClick={pictures.dismiss}>✕</button>}
+            </div>
+          ) : null}
+        </div>
+      </div>
+
       {/* Columns, left to right: inspector, thumbnails, canvas. The chat sits to their left. */}
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        {inspectorOpen ? <aside aria-label="Inspector" className="flex min-h-0 w-[300px] shrink-0 flex-col overflow-y-auto border-r border-line bg-surface">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden max-md:flex-col max-md:overflow-y-auto">
+        {inspectorOpen ? <aside aria-label="Inspector" className="flex min-h-0 w-[300px] shrink-0 flex-col overflow-y-auto border-r border-line bg-surface max-md:max-h-[55vh] max-md:!w-full max-md:border-b" style={{ width: layout.panels.inspector.width }}>
           <div className="flex items-start justify-between gap-2 border-b border-line px-5 py-4">
             <div>
               <div className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Inspector</div>
               <div className="mt-1 text-sm font-semibold text-ink">Gelişmiş ayarlar</div>
             </div>
-            <button type="button" className="ui-btn" aria-label="Inspector panelini kapat" onClick={() => { setInspectorOpen(false); onInspectorToggled?.() }}>✕</button>
+            <button type="button" className="ui-btn" aria-label="Inspector panelini kapat" onClick={() => setPanelOpen(userId, "inspector", false)}>✕</button>
           </div>
+          {activeSlide ? (
+            <SlideImagesPanel
+              slide={activeSlide}
+              assets={assets.files.filter((file) => file.kind === "image" && file.status === "ready")}
+              disabled={locked || pictures.busy}
+              onUpload={() => choosePicture()}
+              onReplace={choosePicture}
+              onHide={(id) => editPictures(activeSlide.id, (slide) => hideSlidePicture(slide, id))}
+              onShow={(id) => editPictures(activeSlide.id, (slide) => showSlidePicture(slide, id)
+                ?? (window.confirm(FREE_POSITION_QUESTION) ? showSlidePicture(slide, id, true) : slide))}
+              onRemove={(id) => editPictures(activeSlide.id, (slide) => removeSlideImage(slide, id))}
+              onLayer={(id, move: LayerMove) => editPictures(activeSlide.id, (slide) => movePictureLayer(slide, id, move))}
+              onSelect={(id) => selectElement(id)}
+              onUseAsset={(file: KnowledgeFile) => {
+                const problem = file.url ? putPicture(activeSlide.id, { url: file.url, fileName: file.fileName }) : null
+                if (problem) pictures.fail(file.fileName, problem)
+              }}
+            />
+          ) : null}
           {activeSlide ? (
             <ActiveSlideEditor
               slide={activeSlide}
               selectedElementId={primaryId}
               onSelectElement={selectElement}
               onChange={updateSlide}
-              onRegenerateText={() => regenerate("text")}
-              onRegenerateImagePrompt={() => regenerate("imagePrompt")}
+              onAddPicture={() => choosePicture()}
+              onRegenerateText={async () => { await regenerate("text") }}
+              onRegenerateImagePrompt={async () => { await regenerate("imagePrompt") }}
             />
-          ) : null}
-          {activeSlide ? (
-            <div className="border-t border-line p-5">
-              <PictureUpload
-                deckId={deckId}
-                disabled={locked}
-                onUploaded={(url, altText) => {
-                  // The slide that is open when the upload ends receives the picture.
-                  insertImageRef.current(url, altText)
-                  onPictureUploaded?.()
-                }}
-              />
-            </div>
           ) : null}
           <div className="space-y-3 border-t border-line p-5">
             <div className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Sunum bilgileri</div>
@@ -807,13 +990,16 @@ export default function SlideWorkspace({
               </label>
             ))}
           </div>
-        </aside> : null}
+        </aside> : <CollapsedPanel label="Inspector" onOpen={() => setPanelOpen(userId, "inspector", true)} />}
+        {inspectorOpen && layout.resizable ? <PanelHandle userId={userId} id="inspector" width={layout.panels.inspector.width} /> : null}
 
-        {rail.open ? (
+        {railOpen ? (
           <SlideList
             slides={localDeck.slides}
             activeId={activeId ?? localDeck.slides[0]?.id ?? ""}
             theme={canvasTheme}
+            width={layout.panels.rail.width}
+            onClose={() => setPanelOpen(userId, "rail", false)}
             onSelect={setActiveId}
             onInsert={!locked && localDeck.slides.length < LIMITS.slideCount ? addSlide : undefined}
             onReorder={(slides) => {
@@ -822,9 +1008,33 @@ export default function SlideWorkspace({
               setIsDirty(true)
             }}
           />
-        ) : null}
+        ) : <CollapsedPanel label="Slaytlar" onOpen={() => setPanelOpen(userId, "rail", true)} />}
+        {railOpen && layout.resizable ? <PanelHandle userId={userId} id="rail" width={layout.panels.rail.width} /> : null}
 
-        <div ref={stageRef} aria-label="Slayt alanı" className="min-h-0 min-w-0 flex-1 overflow-auto bg-app">
+        <div
+          ref={stageRef}
+          aria-label="Slayt alanı"
+          className={`min-h-0 min-w-0 flex-1 overflow-auto bg-app max-md:flex-none ${draggingPicture ? "outline-2 -outline-offset-8 outline-dashed outline-accent" : ""}`}
+          onDragOver={(event) => {
+            if (locked || !event.dataTransfer.types.includes("Files")) return
+            event.preventDefault()
+            setDraggingPicture(true)
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDraggingPicture(false)
+          }}
+          onDrop={(event) => {
+            if (!event.dataTransfer.types.includes("Files")) return
+            // Without this the browser would open the file and leave the editor.
+            event.preventDefault()
+            setDraggingPicture(false)
+            if (locked || pictures.busy) return
+            const files = Array.from(event.dataTransfer.files)
+            const images = files.filter((file) => IMAGE_EXTENSIONS.some((extension) => file.name.toLowerCase().endsWith(`.${extension}`)))
+            if (images.length) void addPictureFiles(images)
+            else pictures.fail(files[0]?.name ?? "Dosya", "Slayta yalnızca PNG, JPG, JPEG veya WEBP görsel bırakabilirsiniz.")
+          }}
+        >
           <div
             className={`mx-auto my-4 flex flex-col ${locked ? "pointer-events-none opacity-70" : ""}`}
             style={{ width: fitWidth ? fitWidth * zoom : "100%" }}
@@ -833,7 +1043,7 @@ export default function SlideWorkspace({
               <span className="shrink-0 font-medium">Slayt {Math.max(1, localDeck.slides.findIndex((slide) => slide.id === activeSlide?.id) + 1)} / {localDeck.slides.length}</span>
               <span className="truncate">Metni düzenlemek için çift tıklayın · 16:9 · {themeChoice.label}</span>
             </div>
-            <div className="aspect-video w-full overflow-hidden rounded-xl shadow-app ring-1 ring-line-strong">
+            <div className="relative aspect-video w-full overflow-hidden rounded-xl shadow-app ring-1 ring-line-strong">
               {activeSlide ? (
                 <ActiveSlideView
                   slide={activeSlide}
@@ -845,13 +1055,12 @@ export default function SlideWorkspace({
                   snapToGrid={snapToGrid}
                   generateImages={!locked}
                   toolsHost={toolsHost}
+                  onImageReplace={locked ? undefined : choosePicture}
                 />
               ) : (
                 <div className="flex h-full items-center justify-center text-muted">Slayt seçilmedi</div>
               )}
             </div>
-            {/* The tools of the selected picture. */}
-            <div ref={setToolsHost} />
           </div>
         </div>
       </div>

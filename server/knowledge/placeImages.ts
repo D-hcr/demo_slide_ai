@@ -2,16 +2,27 @@
 import { canonicalizeSlide } from "@/lib/presentation/canonical"
 import { withoutPendingImages } from "@/lib/presentation/imagePolicy"
 import { setSlideImage } from "@/lib/presentation/slideEdits"
-import type { Slide } from "@/server/validation/schemas"
+import type { ImageSource, Slide } from "@/server/validation/schemas"
 import type { DocumentImage } from "./documentImages"
 
 const cites = (slide: Slide, image: DocumentImage) => Boolean(slide.sources?.some((source) =>
   source.sourceDocumentId === image.sourceDocumentId
   && (image.page ? source.sourcePage === image.page : source.sourceSlide === image.slide)))
 
-/** A picture needs a side of the slide to itself; only these layouts and lists can give one. */
+/**
+ * A picture needs a side of the slide to itself; only these layouts and lists can
+ * give one. A slide that already shows a picture keeps it and takes no other.
+ */
 const takesPicture = (slide: Slide) => !["title", "section"].includes(slide.type ?? "")
+  && !slide.elements?.some((element) => element.type === "image" && !element.hidden && element.imageUrl)
   && Boolean(slide.elements?.some((element) => element.type === "list" || (element.type === "image" && !element.hidden)))
+
+const originOf = (image: DocumentImage): ImageSource => ({
+  type: "extracted-from-document",
+  sourceDocumentId: image.sourceDocumentId,
+  ...(image.page ? { page: image.page } : {}),
+  ...(image.slide ? { slide: image.slide } : {}),
+})
 
 /**
  * With `rebuild` (slides just written) a slide with a picture is laid out anew as
@@ -27,7 +38,7 @@ export function placeDocumentImages(slides: Slide[], images: DocumentImage[], op
     if (index < 0 || (!options.rebuild && !takesPicture(slide))) return withoutPendingImages(slide)
     const [image] = free.splice(index, 1)
     if (options.rebuild) {
-      return canonicalizeSlide({
+      const built = canonicalizeSlide({
         ...slide,
         layout: slide.layout === "image-text" ? "image-text" : "text-image",
         imageUrl: image.url,
@@ -35,14 +46,12 @@ export function placeDocumentImages(slides: Slide[], images: DocumentImage[], op
         visualBrief: undefined,
         elements: undefined,
       }, idFactory)
+      return {
+        ...built,
+        elements: built.elements?.map((element) => element.imageUrl === image.url ? { ...element, imageSource: originOf(image) } : element),
+      }
     }
-    const placed = setSlideImage(slide, image.url, image.fileName, idFactory())
-    if (!placed) return withoutPendingImages(slide)
-    return {
-      ...placed,
-      imagePrompt: "",
-      elements: placed.elements?.map((element) => element.imageUrl === image.url ? { ...element, imagePrompt: "" } : element),
-    }
+    return setSlideImage(slide, image.url, image.fileName, idFactory(), originOf(image)) ?? withoutPendingImages(slide)
   })
   return { slides: next, placed: images.length - free.length }
 }
